@@ -1,0 +1,16 @@
+1. Data Extraction codes from Snowflake
+2. Feature Engineering Code
+3. Scoring Code
+
+For testing with Snowflake - connect from local system
+
+Data: Create from Chatgpt/ use from Kaggle
+
+Models our team worked on: Customer Churn prediction and propensity model
+
+
+Python Codes - 
+
+cd "C:\Users\janya\OneDrive\Desktop\Capone"
+.\capone_poc1\Scripts\Activate.ps1
+python -m notebook

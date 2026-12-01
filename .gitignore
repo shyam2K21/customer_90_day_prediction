@@ -1,0 +1,6 @@
+.env
+.ipynb_checkpoints/
+data/raw/
+artifacts/
+jars/*.jar
+__pycache__/
