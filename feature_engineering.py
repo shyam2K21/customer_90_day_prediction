@@ -54,7 +54,7 @@ class FeatureEngineer:
             F.min(F.to_date("TRANSACTION_DATE")).alias("MIN_DATE"),
             F.max(F.to_date("TRANSACTION_DATE")).alias("MAX_DATE"),
         ).first()
-
+        # data quality checks performed on the extracted data to ensure that the data is clean and ready for feature engineering.
         checks = [
             (customer_nulls == 0, "Null CUSTOMER_ID found in customer table."),
             (transaction_nulls == 0, "Null transaction/customer key found."),
@@ -85,7 +85,7 @@ class FeatureEngineer:
 
     # -------------------- Create snapshot tables --------------------
     def create_snapshots(self):
-        """Build customer snapshots and attach chronological split labels."""
+        """Create customer-level records for each selected snapshot date."""
         all_dates = (
             self.training_snapshot_dates + self.gap_snapshot_dates
             + self.test_snapshot_dates + [self.scoring_snapshot_date]
