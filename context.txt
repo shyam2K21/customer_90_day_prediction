@@ -9,8 +9,26 @@ Data: Create from Chatgpt/ use from Kaggle
 Models our team worked on: Customer Churn prediction and propensity model
 
 
-Python Codes - 
+Snowflake Credentials - 
 
-cd "C:\Users\janya\OneDrive\Desktop\Capone"
-.\capone_poc1\Scripts\Activate.ps1
+Username - SJANYAVU144
+Password - AmericanHospital@#108
+Dedicated Login URL - https://fkfgxwp-dwb87914.snowflakecomputing.com
+
+
+
+Execution - 
+
+& "C:\Users\janya\OneDrive\Desktop\Capone\capone_poc1\Scripts\Activate.ps1"
+cd "C:\Users\janya\OneDrive\Desktop\Capone\poc"
+python main.py
 python -m notebook
+
+
+
+Docker image creation -
+
+
+cd "C:\Users\janya\OneDrive\Desktop\Capone\poc"
+docker build --pull --rm -f airflow/Dockerfile -t myairflow .
+
