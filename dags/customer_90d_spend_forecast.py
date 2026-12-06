@@ -77,9 +77,9 @@ def ingest_to_snowflake():
 
 def extract_from_snowflake():
     prepare_project_environment()
-    from data_extraction import DataExtraction
+    from airflow_data_extraction import AirflowDataExtraction
 
-    extractor = DataExtraction()
+    extractor = AirflowDataExtraction()
     try:
         customers, transactions = extractor.run()
 
