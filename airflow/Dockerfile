@@ -26,7 +26,11 @@ RUN pip install --no-cache-dir \
     -r /requirements.txt
 
 # Create application directory
-RUN mkdir -p /opt/airflow/project
+# Create application directories
+RUN mkdir -p /opt/airflow/project/jars
+
+# Download Snowflake JDBC driver
+RUN python -c "import urllib.request; urllib.request.urlretrieve('https://repo1.maven.org/maven2/net/snowflake/snowflake-jdbc/4.4.1/snowflake-jdbc-4.4.1.jar', '/opt/airflow/project/jars/snowflake-jdbc-4.4.1.jar')"
 
 # Copy Airflow DAG
 COPY --chown=airflow:root dags/ /opt/airflow/dags/
