@@ -6,10 +6,15 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     git \
     procps \
+    which \
+    ca-certificates \
+    ca-certificates-java \
     openjdk-21-jre-headless && \
+    update-ca-certificates -f && \
+    test -s /etc/ssl/certs/java/cacerts && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
-
+    
 USER airflow
 
 COPY requirements.txt /requirements.txt
