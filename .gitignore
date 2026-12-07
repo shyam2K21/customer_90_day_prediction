@@ -14,3 +14,5 @@ logs/
 # Virtual environments
 venv/
 .venv/
+
+.env.ec2
