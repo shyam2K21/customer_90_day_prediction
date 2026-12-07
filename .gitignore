@@ -4,3 +4,13 @@ data/raw/
 artifacts/
 jars/*.jar
 __pycache__/
+
+# Airflow logs
+logs/
+
+# Python cache files
+*.pyc
+
+# Virtual environments
+venv/
+.venv/
