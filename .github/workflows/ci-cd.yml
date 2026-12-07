@@ -5,7 +5,6 @@ on:
   push:
     branches:
       - main
-      - development
 
   pull_request:
     branches:
@@ -13,20 +12,30 @@ on:
 
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: ap-southeast-2
+  ECR_REPOSITORY: customer-90d-spend
+
 jobs:
-  build:
-    name: Validate and Build Docker Image
+  build-and-push:
+    name: Build and Push Docker Image
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Configure Python
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
+      # 3. Validate Python syntax
       - name: Check Python syntax
         run: |
           python -m compileall -q \
@@ -36,15 +45,33 @@ jobs:
             feature_engineering.py \
             modelling.py \
             scoring.py \
-            s3_storage.py
+            s3_storage.py \
+            dags
 
+      # 4. Configure Docker Buildx
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build Docker image
+      # 5. Configure AWS credentials
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # 6. Login to Amazon ECR
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # 7. Build and push Docker image
+      - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: airflow/Dockerfile
-          push: false
-          tags: customer-90d-spend:latest
+          push: true
+          tags: |
+            480709847523.dkr.ecr.ap-southeast-2.amazonaws.com/customer-90d-spend:latest
+            480709847523.dkr.ecr.ap-southeast-2.amazonaws.com/customer-90d-spend:${{ github.sha }}
