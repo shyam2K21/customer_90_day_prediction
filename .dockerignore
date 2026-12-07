@@ -26,3 +26,5 @@ docker-compose.yaml.backup
 docker-compose.ec2.yaml
 
 deploy/
+
+.env.ec2
