@@ -7,3 +7,4 @@ scipy
 joblib
 python-dotenv
 snowflake-connector-python
+boto3

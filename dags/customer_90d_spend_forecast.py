@@ -1,33 +1,63 @@
+
 """
 Airflow DAG: Customer 90-day spend forecasting POC.
 
-Runs the existing project modules as six separate tasks. Large datasets
-are exchanged through Parquet files on the shared project volume, not XCom.
+Raw synthetic data is generated locally and ingested into Snowflake.
+Extracted data, feature datasets, model artifacts, and batch forecasts
+are exchanged through S3.
+
+Temporary local directories are used only while each task is executing.
 """
 
 import os
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
+
+# Make project-root modules accessible during DAG parsing.
+PROJECT_DIR = Path("/opt/airflow/project")
+
+if str(PROJECT_DIR) not in sys.path:
+    sys.path.insert(0, str(PROJECT_DIR))
 
 from airflow import DAG
 from airflow.providers.standard.operators.python import PythonOperator
 
+from s3_storage import (
+    get_base_prefix,
+    build_s3_uri,
+    upload_directory,
+    download_directory,
+    download_file,
+)
 
-PROJECT_DIR = Path("/opt/airflow/project")
+
 RAW_DIR = PROJECT_DIR / "data" / "raw"
-INTERMEDIATE_DIR = PROJECT_DIR / "artifacts" / "airflow_intermediate"
-EXTRACTED_DIR = INTERMEDIATE_DIR / "extracted"
-FEATURES_DIR = INTERMEDIATE_DIR / "features"
-MODEL_DIR = PROJECT_DIR / "artifacts" / "customer_90d_spend"
-BATCH_SCORING_DIR = MODEL_DIR / "batch_scoring"
 
 SNAPSHOT_DATE = "2026-12-01"
 
 
+def s3_run_prefix(context):
+    """Return an isolated S3 prefix for this Airflow DAG run."""
+    dag_run = context.get("dag_run")
+    run_id = dag_run.run_id if dag_run else "manual"
+
+    safe_run_id = "".join(
+        c if c.isalnum() or c in "-_." else "_"
+        for c in run_id
+    )
+
+    return (
+        f"{get_base_prefix()}/"
+        f"customer_90d_spend_forecast/{safe_run_id}"
+    )
+
+
 def prepare_project_environment():
-    """Make project modules, paths, and .env available to each task."""
+    """Prepare project imports, working directory, and environment."""
     project = str(PROJECT_DIR)
+
     if project not in sys.path:
         sys.path.insert(0, project)
 
@@ -36,14 +66,7 @@ def prepare_project_environment():
     from dotenv import load_dotenv
     load_dotenv(PROJECT_DIR / ".env", override=False)
 
-    for directory in (
-        RAW_DIR,
-        EXTRACTED_DIR,
-        FEATURES_DIR,
-        MODEL_DIR,
-        BATCH_SCORING_DIR,
-    ):
-        directory.mkdir(parents=True, exist_ok=True)
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def create_spark(app_name):
@@ -56,122 +79,341 @@ def create_spark(app_name):
         .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate()
     )
+
     spark.sparkContext.setLogLevel("WARN")
     return spark
 
 
+# ---------------------------------------------------------
+# TASK 1: Generate synthetic data locally
+# ---------------------------------------------------------
+
 def generate_data():
     prepare_project_environment()
+
     from data_generation import DataGenerator
 
     generator = DataGenerator(output_dir=RAW_DIR)
     generator.generate_and_save()
 
+    print("Synthetic data generated locally.")
+    print(f"Raw data directory: {RAW_DIR}")
+
+
+# ---------------------------------------------------------
+# TASK 2: Ingest local raw data into Snowflake
+# ---------------------------------------------------------
 
 def ingest_to_snowflake():
     prepare_project_environment()
+
     from data_ingestion import DataIngestion
 
     DataIngestion().run()
 
+    print("Local raw data ingested into Snowflake.")
 
-def extract_from_snowflake():
+
+# ---------------------------------------------------------
+# TASK 3: Extract Snowflake data and upload to S3
+# ---------------------------------------------------------
+
+def extract_from_snowflake(**context):
     prepare_project_environment()
+
     from airflow_data_extraction import AirflowDataExtraction
 
-    extractor = AirflowDataExtraction()
-    try:
-        customers, transactions = extractor.run()
+    run_prefix = s3_run_prefix(context)
 
-        customers.write.mode("overwrite").parquet(str(EXTRACTED_DIR / "customers"))
-        transactions.write.mode("overwrite").parquet(str(EXTRACTED_DIR / "transactions"))
+    with tempfile.TemporaryDirectory(
+        prefix="customer_spend_extract_"
+    ) as temp_dir:
 
-        print("Extracted customer and transaction Parquet datasets.")
-    finally:
-        # DataExtraction.run() currently stops Spark on errors but not on success.
-        extractor.close()
+        extracted_dir = Path(temp_dir) / "extracted"
+
+        extractor = AirflowDataExtraction()
+
+        try:
+            customers, transactions = extractor.run()
+
+            customers.write.mode("overwrite").parquet(
+                str(extracted_dir / "customers")
+            )
+
+            transactions.write.mode("overwrite").parquet(
+                str(extracted_dir / "transactions")
+            )
+
+            print("Snowflake extraction completed.")
+
+            upload_directory(
+                extracted_dir,
+                f"{run_prefix}/extracted",
+            )
+
+            print("Extracted datasets uploaded to S3.")
+
+        finally:
+            extractor.close()
 
 
-def engineer_features():
+# ---------------------------------------------------------
+# TASK 4: Download extracted data, engineer features,
+#         and upload feature datasets to S3
+# ---------------------------------------------------------
+
+def engineer_features(**context):
     prepare_project_environment()
-    spark = create_spark("Airflow-Customer90Day-FeatureEngineering")
 
-    try:
-        from feature_engineering import FeatureEngineer
+    run_prefix = s3_run_prefix(context)
 
-        customers = spark.read.parquet(str(EXTRACTED_DIR / "customers"))
-        transactions = spark.read.parquet(str(EXTRACTED_DIR / "transactions"))
+    with tempfile.TemporaryDirectory(
+        prefix="customer_spend_features_"
+    ) as temp_dir:
 
-        engineer = FeatureEngineer(spark, customers, transactions)
-        snapshot_features, training_data, scoring_features = engineer.run()
+        temp_root = Path(temp_dir)
+        extracted_dir = temp_root / "extracted"
+        features_dir = temp_root / "features"
 
-        snapshot_features.write.mode("overwrite").parquet(
-            str(FEATURES_DIR / "snapshot_features")
+        features_dir.mkdir(parents=True, exist_ok=True)
+
+        # Download extracted Snowflake datasets from S3.
+        download_directory(
+            f"{run_prefix}/extracted",
+            extracted_dir,
         )
-        training_data.write.mode("overwrite").parquet(
-            str(FEATURES_DIR / "training_data")
+
+        spark = create_spark(
+            "Airflow-Customer90Day-FeatureEngineering"
         )
-        scoring_features.write.mode("overwrite").parquet(
-            str(FEATURES_DIR / "scoring_features")
-        )
-        print("Feature engineering outputs saved as Parquet.")
-    finally:
-        spark.stop()
+
+        try:
+            from feature_engineering import FeatureEngineer
+
+            customers = spark.read.parquet(
+                str(extracted_dir / "customers")
+            )
+
+            transactions = spark.read.parquet(
+                str(extracted_dir / "transactions")
+            )
+
+            engineer = FeatureEngineer(
+                spark,
+                customers,
+                transactions,
+            )
+
+            (
+                snapshot_features,
+                training_data,
+                scoring_features,
+            ) = engineer.run()
+
+            snapshot_features.write.mode("overwrite").parquet(
+                str(features_dir / "snapshot_features")
+            )
+
+            training_data.write.mode("overwrite").parquet(
+                str(features_dir / "training_data")
+            )
+
+            scoring_features.write.mode("overwrite").parquet(
+                str(features_dir / "scoring_features")
+            )
+
+            print("Feature engineering completed.")
+
+            # Upload all feature datasets to S3.
+            upload_directory(
+                features_dir,
+                f"{run_prefix}/features",
+            )
+
+            print("Feature datasets uploaded to S3.")
+
+        finally:
+            spark.stop()
 
 
-def train_model():
+# ---------------------------------------------------------
+# TASK 5: Download features, train model,
+#         and upload model artifacts to S3
+# ---------------------------------------------------------
+
+def train_model(**context):
     prepare_project_environment()
-    spark = create_spark("Airflow-Customer90Day-ModelTraining")
 
-    try:
-        from modelling import CustomerSpendModel
+    run_prefix = s3_run_prefix(context)
 
-        training_data = spark.read.parquet(str(FEATURES_DIR / "training_data"))
-        scoring_features = spark.read.parquet(str(FEATURES_DIR / "scoring_features"))
+    with tempfile.TemporaryDirectory(
+        prefix="customer_spend_training_"
+    ) as temp_dir:
 
-        model = CustomerSpendModel(output_dir=str(MODEL_DIR))
-        metrics, test_results, forecast_results = model.run(
-            training_data,
-            scoring_features,
+        temp_root = Path(temp_dir)
+        features_dir = temp_root / "features"
+        model_dir = temp_root / "model"
+
+        model_dir.mkdir(parents=True, exist_ok=True)
+
+        # Download feature datasets from S3.
+        download_directory(
+            f"{run_prefix}/features",
+            features_dir,
         )
 
-        print("Model training and evaluation completed.")
-        print(metrics)
-        print(f"Test prediction rows: {len(test_results):,}")
-        print(f"Development forecast rows: {len(forecast_results):,}")
-    finally:
-        spark.stop()
+        spark = create_spark(
+            "Airflow-Customer90Day-ModelTraining"
+        )
+
+        try:
+            from modelling import CustomerSpendModel
+
+            training_data = spark.read.parquet(
+                str(features_dir / "training_data")
+            )
+
+            scoring_features = spark.read.parquet(
+                str(features_dir / "scoring_features")
+            )
+
+            # Existing model training logic remains unchanged.
+            model = CustomerSpendModel(
+                output_dir=str(model_dir)
+            )
+
+            metrics, test_results, forecast_results = model.run(
+                training_data,
+                scoring_features,
+            )
+
+            print("Model training and evaluation completed.")
+            print(metrics)
+            print(f"Test prediction rows: {len(test_results):,}")
+            print(
+                f"Development forecast rows: "
+                f"{len(forecast_results):,}"
+            )
+
+            # Upload model and all model outputs to S3.
+            upload_directory(
+                model_dir,
+                f"{run_prefix}/model",
+            )
+
+            print("Model artifacts uploaded to S3.")
+
+        finally:
+            spark.stop()
 
 
-def run_batch_scoring():
+# ---------------------------------------------------------
+# TASK 6: Independent batch scoring using S3 features
+#         and S3 model; no Snowflake query
+# ---------------------------------------------------------
+
+def run_batch_scoring(**context):
     prepare_project_environment()
-    from scoring import CustomerSpendScorer
 
-    scorer = CustomerSpendScorer(snapshot_date=SNAPSHOT_DATE)
+    run_prefix = s3_run_prefix(context)
 
-    # Keep the trained model in the shared model directory, but save this
-    # independent batch-scoring output separately from modelling.py's forecast.
-    scorer.model_path = MODEL_DIR / "customer_90d_spend_model.joblib"
-    scorer.artifact_dir = BATCH_SCORING_DIR
+    with tempfile.TemporaryDirectory(
+        prefix="customer_spend_batch_scoring_"
+    ) as temp_dir:
 
-    try:
-        results = scorer.run()
-        print(f"Independent batch scoring completed: {len(results):,} rows")
-        print(f"Batch forecast saved under: {BATCH_SCORING_DIR}")
-    finally:
-        if scorer.spark is not None:
-            scorer.spark.stop()
-            scorer.spark = None
+        temp_root = Path(temp_dir)
+        features_dir = temp_root / "features"
+        model_dir = temp_root / "model"
+        batch_scoring_dir = temp_root / "batch_scoring"
 
+        model_dir.mkdir(parents=True, exist_ok=True)
+        batch_scoring_dir.mkdir(parents=True, exist_ok=True)
+
+        # Download scoring features from S3.
+        download_directory(
+            f"{run_prefix}/features/scoring_features",
+            features_dir,
+        )
+
+        # Download the trained model from S3.
+        model_path = (
+            model_dir / "customer_90d_spend_model.joblib"
+        )
+
+        download_file(
+            build_s3_uri(
+                f"{run_prefix}/model/"
+                "customer_90d_spend_model.joblib"
+            ),
+            model_path,
+        )
+
+        spark = create_spark(
+            "Airflow-Customer90Day-BatchScoring"
+        )
+
+        try:
+            from scoring import CustomerSpendScorer
+
+            scoring_features = spark.read.parquet(
+                str(features_dir)
+            )
+
+            # Reuse the existing scoring implementation.
+            # Do not call scorer.run(), because that reads Snowflake.
+            scorer = CustomerSpendScorer(
+                snapshot_date=SNAPSHOT_DATE
+            )
+
+            scorer.model_path = model_path
+            scorer.artifact_dir = batch_scoring_dir
+
+            results = scorer._score_customers(
+                scoring_features
+            )
+
+            output_path = scorer._save_forecast(results)
+
+            print(
+                f"Independent batch scoring completed: "
+                f"{len(results):,} rows"
+            )
+
+            print(f"Batch forecast saved: {output_path}")
+
+            # Upload independent batch forecast to S3.
+            upload_directory(
+                batch_scoring_dir,
+                f"{run_prefix}/batch_scoring",
+            )
+
+            print("Batch-scoring output uploaded to S3.")
+
+        finally:
+            spark.stop()
+
+
+# ---------------------------------------------------------
+# DAG DEFINITION
+# ---------------------------------------------------------
 
 with DAG(
     dag_id="customer_90d_spend_forecast",
-    description="Generate, ingest, extract, engineer, train, and batch-score customer spend data.",
+    description=(
+        "Generate, ingest, extract, engineer, train, "
+        "and independently batch-score customer spend data."
+    ),
     start_date=datetime(2026, 12, 4),
     schedule=None,
     catchup=False,
     max_active_runs=1,
-    tags=["customer-spend", "pyspark", "snowflake", "ml-poc"],
+    tags=[
+        "customer-spend",
+        "pyspark",
+        "snowflake",
+        "s3",
+        "ml-poc",
+    ],
 ) as dag:
 
     task_generate = PythonOperator(

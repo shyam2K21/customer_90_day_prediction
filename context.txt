@@ -28,7 +28,13 @@ python -m notebook
 
 Docker image creation -
 
-
 cd "C:\Users\janya\OneDrive\Desktop\Capone\poc"
 docker build --pull --rm -f airflow/Dockerfile -t myairflow .
+
+
+Docker initilization - 
+
+cd "C:\Users\janya\OneDrive\Desktop\Capone\poc"
+docker compose up -d
+docker compose ps
 
