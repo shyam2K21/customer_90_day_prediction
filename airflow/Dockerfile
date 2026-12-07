@@ -1,3 +1,4 @@
+
 FROM apache/airflow:3.4.0-python3.11
 
 USER root
@@ -14,11 +15,24 @@ RUN apt-get update && \
     test -s /etc/ssl/certs/java/cacerts && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
-    
+
 USER airflow
 
-COPY requirements.txt /requirements.txt
+# Install Python dependencies
+COPY --chown=airflow:root requirements.txt /requirements.txt
 
 RUN pip install --no-cache-dir \
     --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.11.txt" \
     -r /requirements.txt
+
+# Create application directory
+RUN mkdir -p /opt/airflow/project
+
+# Copy Airflow DAG
+COPY --chown=airflow:root dags/ /opt/airflow/dags/
+
+# Copy project Python modules
+COPY --chown=airflow:root *.py /opt/airflow/project/
+
+# Make project modules importable
+ENV PYTHONPATH="/opt/airflow/project"
