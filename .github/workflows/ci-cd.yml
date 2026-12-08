@@ -34,17 +34,14 @@ jobs:
 
     steps:
 
-      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Configure Python
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      # 3. Validate Python syntax
       - name: Check Python syntax
         run: |
           python -m compileall -q \
@@ -67,7 +64,7 @@ jobs:
 
     needs: validate
 
-    # Deploy only for pushes to main or manual runs on main
+    # Deploy only on pushes to main or manual runs on main
     if: >
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
@@ -75,11 +72,13 @@ jobs:
 
     steps:
 
-      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Configure AWS credentials using IAM user keys
+      # --------------------------------------------------
+      # AWS AUTHENTICATION
+      # --------------------------------------------------
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -87,15 +86,20 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # 3. Login to Amazon ECR
+      # --------------------------------------------------
+      # ECR LOGIN
+      # --------------------------------------------------
+
       - name: Login to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
-      # 4. Configure Docker Buildx
+      # --------------------------------------------------
+      # DOCKER BUILD
+      # --------------------------------------------------
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # 5. Build and push Docker image
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
@@ -107,7 +111,7 @@ jobs:
             480709847523.dkr.ecr.ap-southeast-2.amazonaws.com/customer-90d-spend:${{ github.sha }}
 
       # ==================================================
-      # 6. DEPLOY TO EC2 THROUGH AWS SYSTEMS MANAGER
+      # DEPLOY TO EC2 THROUGH AWS SYSTEMS MANAGER
       # ==================================================
 
       - name: Deploy Airflow to EC2 through SSM
@@ -116,9 +120,12 @@ jobs:
 
           set -euo pipefail
 
+          # ------------------------------------------------
+          # DEFINE THE REMOTE EC2 DEPLOYMENT SCRIPT
+          # ------------------------------------------------
+
           DEPLOY_SCRIPT=$(cat <<'SCRIPT'
-          #!/bin/bash
-          set -euo pipefail
+          set -eu
 
           PROJECT_DIR="/home/ssm-user/customer_90_day_prediction"
           AWS_REGION="ap-southeast-2"
@@ -131,7 +138,12 @@ jobs:
           test -f "${PROJECT_DIR}/.env.ec2"
           test -f "${PROJECT_DIR}/docker-compose.ec2.yaml"
 
-          # Update the EC2 project code as ssm-user
+          echo "Deployment files verified."
+
+          # ------------------------------------------------
+          # UPDATE PROJECT CODE ON EC2
+          # ------------------------------------------------
+
           sudo -u ssm-user -H bash -lc '
             set -euo pipefail
 
@@ -144,15 +156,24 @@ jobs:
 
           echo "Project code updated."
 
-          # Authenticate Docker with ECR using EC2 IAM role
+          # ------------------------------------------------
+          # AUTHENTICATE EC2 WITH ECR
+          # Uses EC2 instance IAM role
+          # ------------------------------------------------
+
           aws ecr get-login-password --region "${AWS_REGION}" |
             sudo docker login \
               --username AWS \
               --password-stdin "${ECR_REGISTRY}"
 
+          echo "EC2 authenticated with ECR."
+
           cd "${PROJECT_DIR}"
 
-          # Pull updated Airflow application images
+          # ------------------------------------------------
+          # PULL UPDATED DOCKER IMAGES
+          # ------------------------------------------------
+
           sudo docker compose \
             --env-file .env.ec2 \
             -f docker-compose.ec2.yaml \
@@ -166,13 +187,21 @@ jobs:
 
           echo "Docker images pulled successfully."
 
-          # Ensure PostgreSQL and Redis are running
+          # ------------------------------------------------
+          # START POSTGRESQL AND REDIS
+          # ------------------------------------------------
+
           sudo docker compose \
             --env-file .env.ec2 \
             -f docker-compose.ec2.yaml \
             up -d postgres redis
 
-          # Run Airflow database migrations and initialization
+          echo "PostgreSQL and Redis are running."
+
+          # ------------------------------------------------
+          # RUN AIRFLOW DATABASE INITIALIZATION
+          # ------------------------------------------------
+
           sudo docker compose \
             --env-file .env.ec2 \
             -f docker-compose.ec2.yaml \
@@ -180,21 +209,21 @@ jobs:
 
           echo "Airflow initialization completed."
 
-          # Recreate Airflow application services
-          # Existing named volumes are preserved
+          # ------------------------------------------------
+          # RECREATE AIRFLOW API SERVER FIRST
+          # ------------------------------------------------
+
           sudo docker compose \
             --env-file .env.ec2 \
             -f docker-compose.ec2.yaml \
-            up -d --no-deps --force-recreate \
-            airflow-apiserver \
-            airflow-scheduler \
-            airflow-dag-processor \
-            airflow-worker \
-            airflow-triggerer
+            up -d --no-deps --force-recreate airflow-apiserver
 
-          echo "Airflow containers recreated."
+          echo "Airflow API server recreation initiated."
 
-          # Wait for Airflow API server health
+          # ------------------------------------------------
+          # WAIT FOR API SERVER HEALTH
+          # ------------------------------------------------
+
           echo "Waiting for Airflow API server..."
 
           HEALTHY=false
@@ -210,11 +239,12 @@ jobs:
               break
             fi
 
-            echo "Waiting for Airflow API server... attempt ${i}/30"
+            echo "Waiting for API server... attempt ${i}/30"
             sleep 10
           done
 
           if [ "${HEALTHY}" != "true" ]; then
+
             echo "Airflow API server health check failed."
 
             sudo docker compose \
@@ -224,7 +254,25 @@ jobs:
             exit 1
           fi
 
-          # Display final container status
+          # ------------------------------------------------
+          # START REMAINING AIRFLOW SERVICES
+          # ------------------------------------------------
+
+          sudo docker compose \
+            --env-file .env.ec2 \
+            -f docker-compose.ec2.yaml \
+            up -d --no-deps --force-recreate \
+            airflow-scheduler \
+            airflow-dag-processor \
+            airflow-worker \
+            airflow-triggerer
+
+          echo "Remaining Airflow services recreated."
+
+          # ------------------------------------------------
+          # FINAL CONTAINER STATUS
+          # ------------------------------------------------
+
           sudo docker compose \
             --env-file .env.ec2 \
             -f docker-compose.ec2.yaml ps
@@ -234,27 +282,37 @@ jobs:
           SCRIPT
           )
 
-          # Submit deployment command to the EC2 instance
+          # ==================================================
+          # SUBMIT DEPLOYMENT COMMAND TO EC2 THROUGH SSM
+          # ==================================================
+
           COMMAND_ID=$(aws ssm send-command \
             --instance-ids "${EC2_INSTANCE_ID}" \
             --document-name "AWS-RunShellScript" \
             --comment "Deploy Customer Spend Forecast Airflow application" \
-            --parameters "$(jq -cn --arg cmd "bash -c $(printf '%q' "$DEPLOY_SCRIPT")" '{commands: [$cmd]}')" \
+            --parameters "$(jq -cn --arg cmd "$DEPLOY_SCRIPT" '{commands: [$cmd]}')" \
             --query "Command.CommandId" \
             --output text)
 
           echo "SSM deployment command ID: ${COMMAND_ID}"
 
-          # Wait for SSM command execution
+          # ==================================================
+          # WAIT FOR EC2 DEPLOYMENT
+          # ==================================================
+
           DEPLOYMENT_STATUS="Pending"
 
           for i in $(seq 1 60); do
 
-            DEPLOYMENT_STATUS=$(aws ssm get-command-invocation \
+            if DEPLOYMENT_STATUS=$(aws ssm get-command-invocation \
               --command-id "${COMMAND_ID}" \
               --instance-id "${EC2_INSTANCE_ID}" \
               --query "Status" \
-              --output text 2>/dev/null || echo "Pending")
+              --output text 2>/dev/null); then
+              :
+            else
+              DEPLOYMENT_STATUS="Pending"
+            fi
 
             echo "EC2 deployment status: ${DEPLOYMENT_STATUS}"
 
@@ -264,7 +322,8 @@ jobs:
                 break
                 ;;
 
-              Failed|Cancelled|TimedOut|Cancelling)
+              Failed|Cancelled|TimedOut|Cancelling|DeliveryTimedOut|ExecutionTimedOut|Undeliverable|Terminated)
+
                 echo "EC2 deployment failed."
 
                 aws ssm get-command-invocation \
@@ -278,9 +337,13 @@ jobs:
             esac
 
             sleep 10
+
           done
 
-          # Verify final deployment result
+          # ==================================================
+          # VERIFY FINAL DEPLOYMENT RESULT
+          # ==================================================
+
           if [ "${DEPLOYMENT_STATUS}" != "Success" ]; then
 
             echo "Deployment did not finish within the expected time."
@@ -293,7 +356,10 @@ jobs:
             exit 1
           fi
 
-          # Print EC2 deployment output
+          # ==================================================
+          # DISPLAY EC2 DEPLOYMENT OUTPUT
+          # ==================================================
+
           aws ssm get-command-invocation \
             --command-id "${COMMAND_ID}" \
             --instance-id "${EC2_INSTANCE_ID}" \
