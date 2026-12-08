@@ -117,6 +117,7 @@ jobs:
           set -euo pipefail
 
           DEPLOY_SCRIPT=$(cat <<'SCRIPT'
+          #!/bin/bash
           set -euo pipefail
 
           PROJECT_DIR="/home/ssm-user/customer_90_day_prediction"
@@ -238,7 +239,7 @@ jobs:
             --instance-ids "${EC2_INSTANCE_ID}" \
             --document-name "AWS-RunShellScript" \
             --comment "Deploy Customer Spend Forecast Airflow application" \
-            --parameters "$(jq -cn --arg cmd "$DEPLOY_SCRIPT" '{commands: [$cmd]}')" \
+            --parameters "$(jq -cn --arg cmd "bash -c $(printf '%q' "$DEPLOY_SCRIPT")" '{commands: [$cmd]}')" \
             --query "Command.CommandId" \
             --output text)
 
