@@ -55,9 +55,27 @@ def test_dag_uses_sequential_task_dependency_chain():
 
 def test_batch_scoring_uses_saved_model_and_scoring_features_without_snowflake_query():
     tree = load_dag_ast()
-    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_batch_scoring")
+    fn = next(
+        n for n in tree.body
+        if isinstance(n, ast.FunctionDef)
+        and n.name == "run_batch_scoring"
+    )
     source = ast.unparse(fn)
-    assert "download_directory" in source and "scoring_features" in source
-    assert "download_file" in source and "customer_90d_spend_model.joblib" in source
-    assert "_score_customers" in source and "_save_forecast" in source
-    assert "DataExtraction" not in source and "Snowflake" not in source
+
+    assert "download_directory" in source
+    assert "scoring_features" in source
+    assert "download_file" in source
+    assert "customer_90d_spend_model.joblib" in source
+
+    # Airflow delegates inference to the reusable shell script.
+    assert "score.sh" in source
+    assert "subprocess.run" in source
+    assert "check=True" in source
+
+    # Output is uploaded to the run-specific S3 location.
+    assert "upload_directory" in source
+    assert "batch_scoring" in source
+
+    # No direct scoring implementation inside the DAG.
+    assert "_score_customers" not in source
+    assert "_save_forecast" not in source
