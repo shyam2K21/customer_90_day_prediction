@@ -12,6 +12,7 @@ Temporary local directories are used only while each task is executing.
 import os
 import sys
 import tempfile
+import subprocess
 from datetime import datetime
 from pathlib import Path
 
@@ -307,9 +308,10 @@ def train_model(**context):
             spark.stop()
 
 
+
 # ---------------------------------------------------------
-# TASK 6: Independent batch scoring using S3 features
-#         and S3 model; no Snowflake query
+# TASK 6: Independent batch scoring using score.sh
+#         S3 features and S3 model; no Snowflake query
 # ---------------------------------------------------------
 
 def run_batch_scoring(**context):
@@ -348,49 +350,31 @@ def run_batch_scoring(**context):
             model_path,
         )
 
-        spark = create_spark(
-            "Airflow-Customer90Day-BatchScoring"
+        # Execute independent batch inference through score.sh.
+        scoring_script = PROJECT_DIR / "score.sh"
+
+        subprocess.run(
+            [
+                "bash",
+                str(scoring_script),
+                SNAPSHOT_DATE,
+                str(features_dir),
+                str(model_path),
+                str(batch_scoring_dir),
+            ],
+            check=True,
+            cwd=str(PROJECT_DIR),
         )
 
-        try:
-            from scoring import CustomerSpendScorer
+        print("Independent batch scoring completed.")
 
-            scoring_features = spark.read.parquet(
-                str(features_dir)
-            )
+        # Upload validated batch forecast to S3.
+        upload_directory(
+            batch_scoring_dir,
+            f"{run_prefix}/batch_scoring",
+        )
 
-            # Reuse the existing scoring implementation.
-            # Do not call scorer.run(), because that reads Snowflake.
-            scorer = CustomerSpendScorer(
-                snapshot_date=SNAPSHOT_DATE
-            )
-
-            scorer.model_path = model_path
-            scorer.artifact_dir = batch_scoring_dir
-
-            results = scorer._score_customers(
-                scoring_features
-            )
-
-            output_path = scorer._save_forecast(results)
-
-            print(
-                f"Independent batch scoring completed: "
-                f"{len(results):,} rows"
-            )
-
-            print(f"Batch forecast saved: {output_path}")
-
-            # Upload independent batch forecast to S3.
-            upload_directory(
-                batch_scoring_dir,
-                f"{run_prefix}/batch_scoring",
-            )
-
-            print("Batch-scoring output uploaded to S3.")
-
-        finally:
-            spark.stop()
+        print("Batch-scoring output uploaded to S3.")
 
 
 # ---------------------------------------------------------
