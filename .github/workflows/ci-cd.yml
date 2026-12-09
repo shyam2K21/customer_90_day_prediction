@@ -176,6 +176,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Each GitHub Actions job runs on a fresh runner.
+      # Configure AWS credentials again so this job can call SSM.
+      - name: Configure AWS credentials for SSM deployment
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
       - name: Deploy Airflow to EC2 through SSM
         shell: bash
         run: |
