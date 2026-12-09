@@ -18,24 +18,25 @@ RUN apt-get update && \
 
 USER airflow
 
-# Install Python dependencies
+# Copies our Python dependency list into the image.	
 COPY --chown=airflow:root requirements.txt /requirements.txt
 
+# Installs required Python libraries while respecting Airflow's version constraints.
 RUN pip install --no-cache-dir \
     --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.11.txt" \
     -r /requirements.txt
 
-# Create application directory
-# Create application directories
+
+# Creates a directory to store Java libraries.
 RUN mkdir -p /opt/airflow/project/jars
 
 # Download Snowflake JDBC driver
 RUN python -c "import urllib.request; urllib.request.urlretrieve('https://repo1.maven.org/maven2/net/snowflake/snowflake-jdbc/4.4.1/snowflake-jdbc-4.4.1.jar', '/opt/airflow/project/jars/snowflake-jdbc-4.4.1.jar')"
 
-# Copy Airflow DAG
+# Copying Airflow DAG
 COPY --chown=airflow:root dags/ /opt/airflow/dags/
 
-# Copy project Python modules
+# Copying project Python modules
 COPY --chown=airflow:root *.py /opt/airflow/project/
 
 # Make project modules importable

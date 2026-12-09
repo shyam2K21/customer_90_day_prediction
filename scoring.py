@@ -5,6 +5,7 @@ Builds customer features for a selected snapshot date, loads the saved
 Random Forest model, predicts 90-day spend, and saves the forecast as CSV.
 """
 
+import argparse
 import os
 import sys
 import types
@@ -468,3 +469,102 @@ class CustomerSpendScorer:
 
         self.spark.stop()
         return forecast_results
+
+def run_batch_inference(
+    snapshot_date,
+    features_path,
+    model_path,
+    output_dir,
+    max_pandas_rows=500_000,
+):
+    """Score a prepared Parquet feature set without querying Snowflake."""
+    features_path = Path(features_path).expanduser().resolve()
+    model_path = Path(model_path).expanduser().resolve()
+    output_dir = Path(output_dir).expanduser().resolve()
+
+    if not features_path.exists():
+        raise FileNotFoundError(f"Scoring features not found: {features_path}")
+    if not model_path.is_file():
+        raise FileNotFoundError(f"Model artifact not found: {model_path}")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    scorer = CustomerSpendScorer(
+        snapshot_date=snapshot_date,
+        max_pandas_rows=max_pandas_rows,
+    )
+    scorer.model_path = model_path
+    scorer.artifact_dir = output_dir
+
+    spark = (
+        SparkSession.builder
+        .appName("Customer90DaySpend-CLI-BatchInference")
+        .config("spark.sql.session.timeZone", "UTC")
+        .getOrCreate()
+    )
+    spark.sparkContext.setLogLevel("WARN")
+
+    try:
+        scoring_features = spark.read.parquet(str(features_path))
+        forecast = scorer._score_customers(scoring_features)
+        output_path = scorer._save_forecast(forecast)
+
+        # Validate the saved artifact as well as the in-memory result.
+        if not output_path.is_file() or output_path.stat().st_size == 0:
+            raise RuntimeError(f"Forecast output was not created: {output_path}")
+
+        saved_forecast = pd.read_csv(output_path)
+        required_output_columns = {
+            "CUSTOMER_ID",
+            "PREDICTED_SPEND_90D",
+            "FORECAST_START_DATE",
+            "FORECAST_END_DATE",
+        }
+        missing_output_columns = required_output_columns - set(saved_forecast.columns)
+        if missing_output_columns:
+            raise ValueError(
+                f"Forecast output is missing columns: {sorted(missing_output_columns)}"
+            )
+        if saved_forecast.empty:
+            raise ValueError("Forecast output contains no customer rows.")
+        if saved_forecast["CUSTOMER_ID"].duplicated().any():
+            raise ValueError("Forecast output contains duplicate customer IDs.")
+        if saved_forecast["PREDICTED_SPEND_90D"].isna().any():
+            raise ValueError("Forecast output contains null predictions.")
+        if (saved_forecast["PREDICTED_SPEND_90D"] < 0).any():
+            raise ValueError("Forecast output contains negative predictions.")
+
+        print(f"Scored customers: {len(saved_forecast):,}")
+        print(f"Forecast output: {output_path}")
+        print("Forecast output validation: PASSED")
+        return output_path
+    finally:
+        spark.stop()
+
+
+def main():
+    """Command-line entry point for batch inference."""
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run customer 90-day spend inference using prepared Parquet "
+            "features and a saved model. This command does not query Snowflake."
+        )
+    )
+    parser.add_argument("--snapshot-date", required=True)
+    parser.add_argument("--features-path", required=True)
+    parser.add_argument("--model-path", required=True)
+    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--max-pandas-rows", type=int, default=500_000)
+    args = parser.parse_args()
+
+    run_batch_inference(
+        snapshot_date=args.snapshot_date,
+        features_path=args.features_path,
+        model_path=args.model_path,
+        output_dir=args.output_dir,
+        max_pandas_rows=args.max_pandas_rows,
+    )
+
+
+if __name__ == "__main__":
+    main()
