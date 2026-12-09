@@ -103,7 +103,7 @@ jobs:
       - name: Validate Airflow CLI inside image
         run: |
           docker run --rm --entrypoint airflow customer-90d-spend:ci-validation version
-
+          # The above command verifies that the built image can execute the Airflow CLI
       - name: Upload validated Docker image
         uses: actions/upload-artifact@v4
         with:

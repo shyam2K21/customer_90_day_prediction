@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-
+# Retrieves the S3 bucket name from environment variables.
 def get_bucket():
     """Return the configured S3 bucket."""
     bucket = os.getenv("S3_BUCKET", "").strip()
@@ -25,7 +25,7 @@ def get_bucket():
 
     return bucket
 
-
+# Retrieves the base folder/prefix for your project in S3.
 def get_base_prefix():
     """Return the base project prefix."""
     return os.getenv(
@@ -33,7 +33,7 @@ def get_base_prefix():
         "customer-90d-spend-poc"
     ).strip("/")
 
-
+# Creates a Boto3 S3 client using AWS credentials.
 def get_s3_client():
     """Create an S3 client using the configured AWS credentials."""
     region = (
@@ -43,12 +43,12 @@ def get_s3_client():
 
     return boto3.client("s3", region_name=region)
 
-
+# Constructs an S3 path such as s3://bucket-name/folder/file.csv
 def build_s3_uri(key):
     """Build an S3 URI from an object key."""
     return f"s3://{get_bucket()}/{key.lstrip('/')}"
 
-
+# # Extracts the bucket name and object key from an S3 URI.
 def parse_s3_uri(uri):
     """Extract bucket and key from an S3 URI."""
     parsed = urlparse(uri)
@@ -64,7 +64,7 @@ def parse_s3_uri(uri):
 
     return bucket, key
 
-
+# Uploads one local file to S3.
 def upload_file(local_path, s3_key):
     """Upload one file to S3."""
     path = Path(local_path)
@@ -91,7 +91,7 @@ def upload_file(local_path, s3_key):
 
     return uri
 
-
+# Uploads all files inside a local directory to S3.
 def upload_directory(local_directory, s3_prefix):
     """Upload all files in a directory, preserving relative paths."""
     root = Path(local_directory)
@@ -117,7 +117,7 @@ def upload_directory(local_directory, s3_prefix):
     return uploaded
 
 
-
+# Lists files stored under a particular S3 prefix.
 def list_s3_objects(s3_prefix):
     bucket = get_bucket()
     prefix = s3_prefix.strip("/")
@@ -138,7 +138,7 @@ def list_s3_objects(s3_prefix):
 
     return objects
 
-
+# Downloads one S3 file to the local environment.
 def download_file(s3_uri, local_path):
     """Download one S3 object to a local temporary or processing path."""
     bucket, key = parse_s3_uri(s3_uri)
@@ -161,7 +161,7 @@ def download_file(s3_uri, local_path):
 
     return path
 
-
+# Downloads all files under an S3 prefix to a local directory.
 def download_directory(s3_prefix, local_directory):
     """
     Download all objects under an S3 prefix.
@@ -206,7 +206,7 @@ def download_directory(s3_prefix, local_directory):
 
     return downloaded
 
-
+# Creates a temporary local directory for task execution.
 def temporary_directory():
     """Create a unique temporary directory for one task."""
     return tempfile.TemporaryDirectory(
