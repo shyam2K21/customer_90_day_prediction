@@ -39,5 +39,11 @@ COPY --chown=airflow:root dags/ /opt/airflow/dags/
 # Copying project Python modules
 COPY --chown=airflow:root *.py /opt/airflow/project/
 
+# Copy batch inference shell script
+COPY --chown=airflow:root score.sh /opt/airflow/project/score.sh
+
+# Make shell script executable
+RUN chmod +x /opt/airflow/project/score.sh
+
 # Make project modules importable
 ENV PYTHONPATH="/opt/airflow/project"
