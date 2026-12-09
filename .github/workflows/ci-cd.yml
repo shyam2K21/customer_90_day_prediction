@@ -83,7 +83,7 @@ jobs:
           python -m pytest -q tests
 
   # ==================================================
-  # JOB 2: BUILD, PUSH AND DEPLOY - EC2
+  # JOB 3: BUILD, PUSH AND DEPLOY - EC2
   # ==================================================
 
   build-push-deploy:
@@ -92,12 +92,12 @@ jobs:
 
     needs: [validate, unit-tests]
 
-    # Deploy only on pushes to main or manual runs on main
+        # Deploy only on pushes to main or manual runs on main
     if: >
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-       github.event_name == 'push') # deployment happens on this github actions only if the push is on main branch or if the workflow is manually triggered on main branch
-
+       github.event_name == 'push')
+       
     steps:
 
       - name: Checkout repository
