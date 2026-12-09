@@ -41,16 +41,7 @@ jobs:
           python-version: "3.11"
 
       - name: Compile Python modules and DAGs
-        run: |
-        python -m compileall -q \
-          data_generation.py \
-          data_ingestion.py \
-          data_extraction.py \
-          feature_engineering.py \
-          modelling.py \
-          scoring.py \
-          s3_storage.py \
-          dags
+        run: python -m compileall -q data_generation.py data_ingestion.py data_extraction.py feature_engineering.py modelling.py scoring.py s3_storage.py dags
 
   # ==================================================
   # JOB 2: UNIT TESTS
