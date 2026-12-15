@@ -92,7 +92,7 @@ def main():
     scorer = CustomerSpendScorer(SCORING_SNAPSHOT_DATE)
     batch_forecast_results = scorer.run()
     print("Batch scoring completed successfully.")
-    # All Results return
+    # All Results return with this
     return (
         customers_spark,
         transactions_spark,
