@@ -6,18 +6,65 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DAG_FILE = PROJECT_ROOT / "dags" / "customer_90d_spend_forecast.py"
 
 
-def load_dag_ast():
-    return ast.parse(DAG_FILE.read_text(encoding="utf-8"))
 
-
-def test_dag_declares_expected_id_and_manual_schedule():
+def test_dag_declares_expected_id_and_daily_schedule():
     tree = load_dag_ast()
-    dag_calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "DAG"]
+
+    dag_calls = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Name)
+        and n.func.id == "DAG"
+    ]
+
     assert len(dag_calls) == 1
-    kwargs = {kw.arg: kw.value for kw in dag_calls[0].keywords}
-    assert ast.literal_eval(kwargs["dag_id"]) == "customer_90d_spend_forecast"
-    assert isinstance(kwargs["schedule"], ast.Constant) and kwargs["schedule"].value is None
-    assert ast.literal_eval(kwargs["catchup"]) is False
+
+    kwargs = {
+        kw.arg: kw.value
+        for kw in dag_calls[0].keywords
+    }
+
+    # Verify DAG ID
+    assert (
+        ast.literal_eval(kwargs["dag_id"])
+        == "customer_90d_spend_forecast"
+    )
+
+    # Verify daily 7 AM IST cron schedule
+    assert (
+        ast.literal_eval(kwargs["schedule"])
+        == "0 7 * * *"
+    )
+
+    # Verify catchup is disabled
+    assert (
+        ast.literal_eval(kwargs["catchup"])
+        is False
+    )
+
+    # Verify only one active DAG run
+    assert (
+        ast.literal_eval(kwargs["max_active_runs"])
+        == 1
+    )
+
+    # Verify timezone-aware start date
+    start_date = kwargs["start_date"]
+
+    assert isinstance(start_date, ast.Call)
+    assert isinstance(start_date.func, ast.Attribute)
+    assert start_date.func.attr == "datetime"
+
+    start_kwargs = {
+        kw.arg: kw.value
+        for kw in start_date.keywords
+    }
+
+    assert (
+        ast.literal_eval(start_kwargs["tz"])
+        == "Asia/Kolkata"
+    )
+
 
 
 def test_dag_contains_exact_six_expected_task_ids():
