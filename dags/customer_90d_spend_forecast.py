@@ -15,6 +15,7 @@ import tempfile
 import subprocess
 from datetime import datetime
 from pathlib import Path
+import pendulum
 
 # Make project-root modules accessible during DAG parsing.
 PROJECT_DIR = Path("/opt/airflow/project")
@@ -387,8 +388,11 @@ with DAG(
         "Generate, ingest, extract, engineer, train, "
         "and independently batch-score customer spend data."
     ),
-    start_date=datetime(2026, 12, 4),
-    schedule=None,
+    start_date=pendulum.datetime(
+    2026, 12, 16, 7, 0,
+    tz="Asia/Kolkata"
+    ),
+    schedule="0 7 * * *",
     catchup=False,
     max_active_runs=1,
     tags=[
