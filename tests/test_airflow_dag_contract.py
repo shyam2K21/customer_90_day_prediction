@@ -2,6 +2,21 @@
 import ast
 from pathlib import Path
 
+import ast
+from pathlib import Path
+
+DAG_FILE = (
+    Path(__file__).resolve().parents[1]
+    / "dags"
+    / "customer_90d_spend_forecast.py"
+)
+
+
+def load_dag_ast():
+    """Load the Airflow DAG source as an AST without importing Airflow."""
+    source = DAG_FILE.read_text(encoding="utf-8")
+    return ast.parse(source, filename=str(DAG_FILE))
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DAG_FILE = PROJECT_ROOT / "dags" / "customer_90d_spend_forecast.py"
 
