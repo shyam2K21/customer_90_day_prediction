@@ -1,40 +1,40 @@
 
-from pathlib import Path
+"""
+airflow_data_extraction.py
 
-from pyspark.sql import SparkSession
+Airflow-specific Spark configuration for Linux Docker.
+Uses the Snowflake JDBC JAR packaged in the Airflow image.
+"""
+
+from pathlib import Path
 
 from data_extraction import DataExtraction
 
 
 class AirflowDataExtraction(DataExtraction):
-    """Airflow-specific extraction configuration for Linux Docker."""
+    """Snowflake extraction configuration for Airflow on Linux Docker."""
 
     def configure_hadoop(self):
-        # Linux Docker does not require Windows winutils.exe.
-        print("Running in Linux Docker. Skipping Windows Hadoop configuration.")
+        """Skip Windows Hadoop configuration in the Linux Airflow environment."""
+        print("Skipping Windows Hadoop configuration in Airflow.")
 
     def start_spark(self):
-        # Resolve the JDBC JAR relative to the project directory.
+        """Start Spark using the JDBC JAR packaged in the Docker image."""
+
         jdbc_jar = (
             Path(__file__).resolve().parent
             / "jars"
             / "snowflake-jdbc-4.4.1.jar"
         )
 
-        if not jdbc_jar.exists():
+        if not jdbc_jar.is_file():
             raise FileNotFoundError(
                 f"Snowflake JDBC JAR not found: {jdbc_jar}"
             )
 
-        self.spark = (
-            SparkSession.builder
-            .appName("Customer90DaySpend-AirflowExtraction")
-            .config("spark.jars", str(jdbc_jar))
-            .config("spark.sql.session.timeZone", "UTC")
-            .getOrCreate()
+        self._start_spark_session(
+            app_name="Customer90DaySpend-AirflowExtraction",
+            jdbc_options={"spark.jars": str(jdbc_jar)},
         )
 
-        self.spark.sparkContext.setLogLevel("WARN")
-
-        print("Spark version:", self.spark.version)
         print("Snowflake JDBC driver:", jdbc_jar)

@@ -218,7 +218,7 @@ class DataIngestion:
                     $1:TRANSACTION_ID::VARCHAR,
                     $1:CUSTOMER_ID::VARCHAR,
                     TO_TIMESTAMP_NTZ(
-                        $1:TRANSACTION_DATE::NUMBER, 9
+                        $1:TRANSACTION_DATE::NUMBER, 6
                     )::DATE,
                     $1:AMOUNT::NUMBER(12,2),
                     $1:TRANSACTION_TYPE::VARCHAR,

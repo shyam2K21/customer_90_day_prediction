@@ -2,13 +2,17 @@
 scoring.py
 
 Builds customer features for a selected snapshot date, loads the saved
-Random Forest model, predicts 90-day spend, and saves the forecast as CSV.
+Random Forest model, predicts 90-day spend, and saves the forecast as a distributed Parquet dataset.
 """
 
 import argparse
 import os
 import sys
 import types
+# Keep Spark driver and Python workers on the same interpreter.
+os.environ["PYSPARK_PYTHON"] = sys.executable
+os.environ["PYSPARK_DRIVER_PYTHON"] = sys.executable
+os.environ["SPARK_LOCAL_IP"] = "127.0.0.1"
 
 from packaging.version import Version
 
@@ -53,6 +57,7 @@ import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
 from pyspark.sql import SparkSession, functions as F
+from pyspark.sql.types import DateType, DoubleType, StringType, StructField, StructType
 
 
 class CustomerSpendScorer:
@@ -76,7 +81,12 @@ class CustomerSpendScorer:
 
     def __init__(self, snapshot_date, max_pandas_rows=500_000):
         """Set the scoring date and project paths."""
-        self.snapshot_date = date.fromisoformat(snapshot_date)
+        try:
+            self.snapshot_date = date.fromisoformat(snapshot_date)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("snapshot_date must be a valid ISO date (YYYY-MM-DD).") from exc
+        if not isinstance(max_pandas_rows, int) or isinstance(max_pandas_rows, bool) or max_pandas_rows <= 0:
+            raise ValueError("max_pandas_rows must be a positive integer.")
         self.feature_cutoff_date = self.snapshot_date - timedelta(days=1)
         self.forecast_start_date = self.snapshot_date
         self.forecast_end_date = self.snapshot_date + timedelta(days=89)
@@ -92,6 +102,36 @@ class CustomerSpendScorer:
             self.artifact_dir / "customer_90d_spend_model.joblib"
         )
         self.spark = None
+
+
+    # Configure Hadoop dependencies (same setup used by DataExtraction)
+    def configure_hadoop(self):
+        """Configure existing Windows Hadoop binaries; skip on Linux/Airflow."""
+        if os.name != "nt":
+            print("Running on Linux. Skipping Windows Hadoop configuration.")
+            return
+
+        hadoop_home = Path(r"C:\\hadoop")
+        bin_path = hadoop_home / "bin"
+
+        os.environ["HADOOP_HOME"] = str(hadoop_home)
+        os.environ["hadoop.home.dir"] = str(hadoop_home)
+        os.environ["PATH"] = (
+            str(bin_path) + os.pathsep + os.environ.get("PATH", "")
+        )
+
+        winutils = bin_path / "winutils.exe"
+        hadoop_dll = bin_path / "hadoop.dll"
+
+        print("winutils.exe exists:", winutils.exists())
+        print("hadoop.dll exists:", hadoop_dll.exists())
+
+        if not winutils.exists() or not hadoop_dll.exists():
+            raise FileNotFoundError(
+                "Required Hadoop binaries are missing from C:\\\\hadoop\\\\bin."
+            )
+
+        print("Windows Hadoop configuration verified.")
 
     # Project paths
     def _find_project_root(self):
@@ -135,12 +175,17 @@ class CustomerSpendScorer:
     # Start Spark
     def _start_spark(self):
         """Create the Spark session used to read Snowflake data."""
+        self.configure_hadoop()
         self.jdbc_url, self.connection_properties = self._get_connection_properties()
         self.spark = (
             SparkSession.builder
             .appName("Customer90DaySpend-BatchScoring")
             .config("spark.jars.packages", "net.snowflake:snowflake-jdbc:3.24.0")
             .config("spark.sql.session.timeZone", "UTC")
+            .config("spark.pyspark.python", sys.executable)
+            .config("spark.sql.execution.arrow.maxRecordsPerBatch",
+                    int(os.getenv("SCORING_ARROW_BATCH_SIZE", "2000")))
+            .config("spark.python.worker.reuse", "true")
             .getOrCreate()
         )
         self.spark.sparkContext.setLogLevel("WARN")
@@ -230,7 +275,7 @@ class CustomerSpendScorer:
             .withColumn("IS_ELIGIBLE_PURCHASE", eligible_purchase)
             .withColumn(
                 "IS_COMPLETED_REFUND",
-                (F.col("TRANSACTION_TYPE") == "REFUND")
+                F.col("TRANSACTION_TYPE").isin("REFUND", "REVERSAL")
                 & (F.col("TRANSACTION_STATUS") == "COMPLETED"),
             )
             .withColumn("IS_FAILED_ATTEMPT", F.col("TRANSACTION_STATUS") == "FAILED")
@@ -382,53 +427,120 @@ class CustomerSpendScorer:
 
     # Score customers
     def _score_customers(self, scoring_features):
-        """Load the saved pipeline and predict non-negative spend."""
+        """Run inference in Spark workers; never collect the full dataset."""
         missing = set(self.FEATURE_COLUMNS) - set(scoring_features.columns)
         if missing:
             raise ValueError(f"Missing scoring columns: {sorted(missing)}")
+        if not self.model_path.is_file():
+            raise FileNotFoundError(f"Model artifact not found: {self.model_path}")
 
-        row_count = scoring_features.count()
-        if row_count > self.max_pandas_rows:
-            raise MemoryError(
-                f"{row_count:,} rows exceed configured Pandas cap "
-                f"{self.max_pandas_rows:,}."
-            )
-
-        scoring_pd = scoring_features.select(
-            *self.IDENTIFIER_COLUMNS,
-            *self.NUMERIC_FEATURES,
-            *self.CATEGORICAL_FEATURES,
-        ).toPandas()
-
-        model = joblib.load(self.model_path)
-        predictions = np.maximum(
-            model.predict(scoring_pd[self.NUMERIC_FEATURES + self.CATEGORICAL_FEATURES]),
-            0.0,
+        model_features = self.NUMERIC_FEATURES + self.CATEGORICAL_FEATURES
+        selected = scoring_features.select(
+            "CUSTOMER_ID", "SNAPSHOT_DATE", "FEATURE_CUTOFF_DATE", *model_features
         )
 
-        results = scoring_pd[self.IDENTIFIER_COLUMNS].copy()
-        results["FEATURE_CUTOFF_DATE"] = pd.Timestamp(self.feature_cutoff_date)
-        results["FORECAST_START_DATE"] = pd.Timestamp(self.forecast_start_date)
-        results["FORECAST_END_DATE"] = pd.Timestamp(self.forecast_end_date)
-        results["PREDICTED_SPEND_90D"] = predictions
-        results["MODEL_RUN_ID"] = (
-            f"customer_90d_spend_random_forest_{self.snapshot_date.isoformat()}"
-        )
-        results["SCORED_AT_UTC"] = pd.Timestamp.now(tz="UTC")
+        model_path = str(self.model_path)
+        snapshot_date = self.snapshot_date
+        forecast_end_date = self.forecast_end_date
+        model_run_id = f"customer_90d_spend_random_forest_{snapshot_date.isoformat()}"
 
-        assert len(results) == row_count, "Output row count does not match scoring input."
-        assert results["CUSTOMER_ID"].is_unique, "Expected one forecast per customer."
-        assert (results["PREDICTED_SPEND_90D"] >= 0).all(), "Negative forecast found."
-        return results
+        schema = StructType([
+            StructField("CUSTOMER_ID", StringType(), False),
+            StructField("SNAPSHOT_DATE", DateType(), False),
+            StructField("FEATURE_CUTOFF_DATE", DateType(), True),
+            StructField("FORECAST_START_DATE", DateType(), False),
+            StructField("FORECAST_END_DATE", DateType(), False),
+            StructField("PREDICTED_SPEND_90D", DoubleType(), False),
+            StructField("MODEL_RUN_ID", StringType(), False),
+            StructField("SCORED_AT_UTC", StringType(), False),
+        ])
+
+        def predict_partition(batches):
+            import joblib
+            import numpy as np
+            import pandas as pd
+
+            model = joblib.load(model_path)
+            for pdf in batches:
+                if pdf.empty:
+                    continue
+                pred = np.maximum(
+                    np.asarray(model.predict(pdf[model_features]), dtype="float64"),
+                    0.0,
+                )
+                yield pd.DataFrame({
+                    "CUSTOMER_ID": pdf["CUSTOMER_ID"].astype(str),
+                    "SNAPSHOT_DATE": pd.to_datetime(pdf["SNAPSHOT_DATE"]).dt.date,
+                    "FEATURE_CUTOFF_DATE": pd.to_datetime(
+                        pdf["FEATURE_CUTOFF_DATE"]
+                    ).dt.date,
+                    "FORECAST_START_DATE": snapshot_date,
+                    "FORECAST_END_DATE": forecast_end_date,
+                    "PREDICTED_SPEND_90D": pred,
+                    "MODEL_RUN_ID": model_run_id,
+                    "SCORED_AT_UTC": pd.Timestamp.now(tz="UTC").isoformat(),
+                })
+
+        partitions = int(os.getenv("SCORING_NUM_PARTITIONS", "0"))
+        if partitions > 0:
+            selected = selected.repartition(partitions)
+        return selected.mapInPandas(predict_partition, schema=schema)
 
     # Save forecast
-    def _save_forecast(self, forecast_results):
-        """Write the scored customer forecasts to a dated CSV file."""
-        output_path = (
-            self.artifact_dir / f"forecast_{self.snapshot_date.isoformat()}.csv"
+    def _save_forecast(self, forecast_results, output_dir=None):
+        """Write the forecast as a distributed Parquet dataset."""
+        destination = Path(output_dir or self.artifact_dir).expanduser().resolve()
+        destination.mkdir(parents=True, exist_ok=True)
+        path = destination / f"forecast_{self.snapshot_date.isoformat()}"
+        forecast_results.write.mode("overwrite").parquet(str(path))
+        return path
+
+    def _validate_forecast(self, forecast, expected_rows=None):
+        """Validate forecast output with Spark aggregations."""
+        required = {
+            "CUSTOMER_ID", "SNAPSHOT_DATE", "FORECAST_START_DATE",
+            "FORECAST_END_DATE", "PREDICTED_SPEND_90D",
+        }
+        missing = required - set(forecast.columns)
+        if missing:
+            raise ValueError(f"Forecast output is missing columns: {sorted(missing)}")
+
+        stats = forecast.agg(
+            F.count("*").alias("rows"),
+            F.sum(F.when(F.col("CUSTOMER_ID").isNull(), 1).otherwise(0)).alias("null_ids"),
+            F.sum(F.when(F.col("PREDICTED_SPEND_90D").isNull(), 1).otherwise(0)).alias("null_predictions"),
+            F.sum(F.when(F.col("PREDICTED_SPEND_90D") < 0, 1).otherwise(0)).alias("negative_predictions"),
+            F.sum(F.when(F.col("SNAPSHOT_DATE").isNull(), 1).otherwise(0)).alias("null_snapshot"),
+            F.sum(F.when(F.col("FORECAST_START_DATE").isNull(), 1).otherwise(0)).alias("null_start"),
+            F.sum(F.when(F.col("FORECAST_END_DATE").isNull(), 1).otherwise(0)).alias("null_end"),
+            F.sum(F.when(F.col("SNAPSHOT_DATE") != F.lit(self.snapshot_date), 1).otherwise(0)).alias("wrong_snapshot"),
+            F.sum(F.when(F.col("FORECAST_START_DATE") != F.lit(self.forecast_start_date), 1).otherwise(0)).alias("wrong_start"),
+            F.sum(F.when(F.col("FORECAST_END_DATE") != F.lit(self.forecast_end_date), 1).otherwise(0)).alias("wrong_end"),
+        ).first()
+
+        if not stats["rows"]:
+            raise ValueError("Forecast output contains no customer rows.")
+        if stats["null_ids"] or stats["null_predictions"]:
+            raise ValueError("Forecast output contains null IDs or predictions.")
+        if stats["negative_predictions"]:
+            raise ValueError("Forecast output contains negative predictions.")
+        if stats["null_snapshot"] or stats["null_start"] or stats["null_end"]:
+            raise ValueError("Forecast output contains null snapshot or forecast dates.")
+        if stats["wrong_snapshot"] or stats["wrong_start"] or stats["wrong_end"]:
+            raise ValueError("Forecast output contains dates outside the requested snapshot window.")
+
+        duplicates = (
+            forecast.groupBy("CUSTOMER_ID").count()
+            .filter(F.col("count") > 1).limit(1).count()
         )
-        forecast_results.to_csv(output_path, index=False)
-        return output_path
+        if duplicates:
+            raise ValueError("Forecast output contains duplicate customer IDs.")
+        if expected_rows is not None and stats["rows"] != expected_rows:
+            raise ValueError(
+                f"Forecast row count {stats['rows']:,} does not match "
+                f"input row count {expected_rows:,}."
+            )
+        return stats["rows"]
 
     # Run the full scoring workflow
     def run(self):
@@ -439,36 +551,37 @@ class CustomerSpendScorer:
             )
 
         self.artifact_dir.mkdir(parents=True, exist_ok=True)
-        self._start_spark()
+        try:
+            self._start_spark()
+            customers = self._read_snowflake_table(
+                "CUSTOMER_MASTER",
+                ["CUSTOMER_ID", "SIGNUP_DATE", "SEGMENT", "REGION", "AGE_BAND", "ACQUISITION_CHANNEL"],
+            )
+            transactions = self._read_snowflake_table(
+                "CUSTOMER_TRANSACTIONS_RAW",
+                ["TRANSACTION_ID", "CUSTOMER_ID", "TRANSACTION_DATE", "AMOUNT",
+                 "TRANSACTION_TYPE", "TRANSACTION_STATUS"],
+            )
+            print("Snapshot:", self.snapshot_date)
+            print("Feature cutoff:", self.feature_cutoff_date)
+            print("Forecast window:", self.forecast_start_date, "to", self.forecast_end_date)
+            print("Customers:", f"{customers.count():,}")
+            print("Transactions:", f"{transactions.count():,}")
 
-        customers = self._read_snowflake_table(
-            "CUSTOMER_MASTER",
-            ["CUSTOMER_ID", "SIGNUP_DATE", "SEGMENT", "REGION", "AGE_BAND", "ACQUISITION_CHANNEL"],
-        )
-        transactions = self._read_snowflake_table(
-            "CUSTOMER_TRANSACTIONS_RAW",
-            ["TRANSACTION_ID", "CUSTOMER_ID", "TRANSACTION_DATE", "AMOUNT",
-             "TRANSACTION_TYPE", "TRANSACTION_STATUS"],
-        )
+            features = self._build_features(customers, transactions)
+            input_rows = features.count()
+            print("Scoring feature rows:", f"{input_rows:,}")
+            forecast = self._score_customers(features)
+            scored_rows = self._validate_forecast(forecast, input_rows)
+            output_path = self._save_forecast(forecast)
+            print(f"Scored customers: {scored_rows:,}")
+            print("Saved forecast dataset:", output_path)
+            return output_path
+        finally:
+            if self.spark is not None:
+                self.spark.stop()
+                self.spark = None
 
-        print("Snapshot:", self.snapshot_date)
-        print("Feature cutoff:", self.feature_cutoff_date)
-        print("Forecast window:", self.forecast_start_date, "to", self.forecast_end_date)
-        print("Customers:", f"{customers.count():,}")
-        print("Transactions:", f"{transactions.count():,}")
-
-        scoring_features = self._build_features(customers, transactions)
-        print("Scoring feature rows:", f"{scoring_features.count():,}")
-
-        forecast_results = self._score_customers(scoring_features)
-        output_path = self._save_forecast(forecast_results)
-
-        print("Scored customers:", f"{len(forecast_results):,}")
-        print("Saved forecast:", output_path)
-        print("Predicted spend total:", round(float(forecast_results["PREDICTED_SPEND_90D"].sum()), 2))
-
-        self.spark.stop()
-        return forecast_results
 
 def run_batch_inference(
     snapshot_date,
@@ -476,16 +589,28 @@ def run_batch_inference(
     model_path,
     output_dir,
     max_pandas_rows=500_000,
+    stop_spark=True,
 ):
-    """Score a prepared Parquet feature set without querying Snowflake."""
+    """Score prepared Parquet features without querying Snowflake."""
+
     features_path = Path(features_path).expanduser().resolve()
     model_path = Path(model_path).expanduser().resolve()
     output_dir = Path(output_dir).expanduser().resolve()
 
     if not features_path.exists():
-        raise FileNotFoundError(f"Scoring features not found: {features_path}")
+        raise FileNotFoundError(
+            f"Scoring features not found: {features_path}"
+        )
+
     if not model_path.is_file():
-        raise FileNotFoundError(f"Model artifact not found: {model_path}")
+        raise FileNotFoundError(
+            f"Model artifact not found: {model_path}"
+        )
+
+    if max_pandas_rows <= 0:
+        raise ValueError(
+            "--max-pandas-rows must be a positive integer."
+        )
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -495,51 +620,91 @@ def run_batch_inference(
     )
     scorer.model_path = model_path
     scorer.artifact_dir = output_dir
+    scorer.configure_hadoop()
 
     spark = (
         SparkSession.builder
         .appName("Customer90DaySpend-CLI-BatchInference")
+        .config("spark.pyspark.python", sys.executable)
         .config("spark.sql.session.timeZone", "UTC")
+        .config(
+            "spark.sql.execution.arrow.maxRecordsPerBatch",
+            min(
+                int(os.getenv("SCORING_ARROW_BATCH_SIZE", "2000")),
+                max_pandas_rows,
+            ),
+        )
+        .config("spark.python.worker.reuse", "true")
         .getOrCreate()
     )
+
     spark.sparkContext.setLogLevel("WARN")
+    scorer.spark = spark
 
     try:
-        scoring_features = spark.read.parquet(str(features_path))
-        forecast = scorer._score_customers(scoring_features)
-        output_path = scorer._save_forecast(forecast)
+        # Step 1: Read and validate input features.
+        features = spark.read.parquet(str(features_path))
 
-        # Validate the saved artifact as well as the in-memory result.
-        if not output_path.is_file() or output_path.stat().st_size == 0:
-            raise RuntimeError(f"Forecast output was not created: {output_path}")
+        expected_date = F.to_date(
+            F.lit(scorer.snapshot_date.isoformat())
+        )
 
-        saved_forecast = pd.read_csv(output_path)
-        required_output_columns = {
-            "CUSTOMER_ID",
-            "PREDICTED_SPEND_90D",
-            "FORECAST_START_DATE",
-            "FORECAST_END_DATE",
-        }
-        missing_output_columns = required_output_columns - set(saved_forecast.columns)
-        if missing_output_columns:
-            raise ValueError(
-                f"Forecast output is missing columns: {sorted(missing_output_columns)}"
+        if (
+            features
+            .filter(
+                F.to_date("SNAPSHOT_DATE").isNull()
+                | (F.to_date("SNAPSHOT_DATE") != expected_date)
             )
-        if saved_forecast.empty:
-            raise ValueError("Forecast output contains no customer rows.")
-        if saved_forecast["CUSTOMER_ID"].duplicated().any():
-            raise ValueError("Forecast output contains duplicate customer IDs.")
-        if saved_forecast["PREDICTED_SPEND_90D"].isna().any():
-            raise ValueError("Forecast output contains null predictions.")
-        if (saved_forecast["PREDICTED_SPEND_90D"] < 0).any():
-            raise ValueError("Forecast output contains negative predictions.")
+            .limit(1)
+            .count()
+        ):
+            raise ValueError(
+                "Scoring features contain SNAPSHOT_DATE values "
+                "different from the requested snapshot date."
+            )
 
-        print(f"Scored customers: {len(saved_forecast):,}")
-        print(f"Forecast output: {output_path}")
+        input_rows = features.count()
+
+        if input_rows == 0:
+            raise ValueError(
+                "Scoring feature input contains no customer rows."
+            )
+
+        print(f"Scoring input rows: {input_rows:,}")
+
+        # Step 2: Generate predictions and write them once.
+        forecast = scorer._score_customers(features)
+
+        output_path = scorer._save_forecast(
+            forecast,
+            output_dir=output_dir,
+        )
+
+        # Step 3: Read the persisted forecast.
+        saved = spark.read.parquet(str(output_path))
+
+        # Step 4: Validate the persisted forecast.
+        saved_rows = scorer._validate_forecast(
+            saved,
+            expected_rows=input_rows,
+        )
+
+        if not list(output_path.glob("part-*")):
+            raise RuntimeError(
+                f"Parquet part files were not created: {output_path}"
+            )
+
+        print(f"Scored customers: {saved_rows:,}")
+        print(f"Persisted customers: {saved_rows:,}")
+        print("Forecast output dataset:", output_path)
         print("Forecast output validation: PASSED")
+
         return output_path
+
     finally:
-        spark.stop()
+        if stop_spark:
+            spark.stop()
+
 
 
 def main():

@@ -1,0 +1,77 @@
+[1mdiff --git a/airflow/Dockerfile b/airflow/Dockerfile[m
+[1mindex 471f37d..a1eae77 100644[m
+[1m--- a/airflow/Dockerfile[m
+[1m+++ b/airflow/Dockerfile[m
+[36m@@ -1,49 +1,58 @@[m
+ [m
+[32m+[m[32mFROM eclipse-temurin:17-jre AS java[m
+[32m+[m
+ FROM apache/airflow:3.4.0-python3.11[m
+ [m
+ USER root[m
+ [m
+[32m+[m[32m# Copy Java 17 runtime into the Airflow image.[m
+[32m+[m[32mCOPY --from=java /opt/java/openjdk /opt/java/openjdk[m
+[32m+[m
+[32m+[m[32mENV JAVA_HOME=/opt/java/openjdk[m
+[32m+[m[32mENV PATH="${JAVA_HOME}/bin:${PATH}"[m
+[32m+[m
+[32m+[m[32m# Install system dependencies.[m
+ RUN apt-get update && \[m
+     apt-get install -y --no-install-recommends \[m
+     git \[m
+     procps \[m
+     which \[m
+     ca-certificates \[m
+[31m-    ca-certificates-java \[m
+[31m-    openjdk-21-jre-headless && \[m
+[32m+[m[32m    ca-certificates-java && \[m
+     update-ca-certificates -f && \[m
+[31m-    test -s /etc/ssl/certs/java/cacerts && \[m
+     apt-get clean && \[m
+     rm -rf /var/lib/apt/lists/*[m
+ [m
+[32m+[m[32m# Verify Java installation.[m
+[32m+[m[32mRUN java -version && test -x "${JAVA_HOME}/bin/java"[m
+[32m+[m
+ USER airflow[m
+ [m
+[31m-# Copies our Python dependency list into the image.	[m
+[32m+[m[32m# Copy Python dependencies.[m
+ COPY --chown=airflow:root requirements.txt /requirements.txt[m
+ [m
+[31m-# Installs required Python libraries while respecting Airflow's version constraints.[m
+[32m+[m[32m# Install Python dependencies using Airflow constraints.[m
+ RUN pip install --no-cache-dir \[m
+     --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.11.txt" \[m
+     -r /requirements.txt[m
+ [m
+[31m-[m
+[31m-# Creates a directory to store Java libraries.[m
+[32m+[m[32m# Create directory for Java libraries.[m
+ RUN mkdir -p /opt/airflow/project/jars[m
+ [m
+[31m-# Download Snowflake JDBC driver[m
+[32m+[m[32m# Download Snowflake JDBC driver.[m
+ RUN python -c "import urllib.request; urllib.request.urlretrieve('https://repo1.maven.org/maven2/net/snowflake/snowflake-jdbc/4.4.1/snowflake-jdbc-4.4.1.jar', '/opt/airflow/project/jars/snowflake-jdbc-4.4.1.jar')"[m
+ [m
+[31m-# Copying Airflow DAG[m
+[32m+[m[32m# Copy Airflow DAGs.[m
+ COPY --chown=airflow:root dags/ /opt/airflow/dags/[m
+ [m
+[31m-# Copying project Python modules[m
+[32m+[m[32m# Copy project Python modules.[m
+ COPY --chown=airflow:root *.py /opt/airflow/project/[m
+ [m
+[31m-# Copy batch inference shell script[m
+[32m+[m[32m# Copy batch inference shell script.[m
+ COPY --chown=airflow:root score.sh /opt/airflow/project/score.sh[m
+ [m
+[31m-# Make shell script executable[m
+[32m+[m[32m# Make shell script executable.[m
+ RUN chmod +x /opt/airflow/project/score.sh[m
+ [m
+[31m-# Make project modules importable[m
+[32m+[m[32m# Make project modules importable.[m
+ ENV PYTHONPATH="/opt/airflow/project"[m
+\ No newline at end of file[m
