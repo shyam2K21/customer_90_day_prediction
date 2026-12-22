@@ -1,9 +1,17 @@
+"""
+main.py
+
+Runs the Customer 90-Day Spend Forecasting pipeline.
+
+Data refresh decision:
+- If both Snowflake table row counts match the current DataGenerator settings,
+  reuse existing Snowflake data and start from extraction.
+- If either count differs, regenerate local data and reload both Snowflake
+  tables before continuing.
+"""
+
 from pathlib import Path
 import tempfile
-import time
-from datetime import datetime
-
-from openpyxl import Workbook
 
 from data_generation import DataGenerator
 from data_ingestion import DataIngestion
@@ -17,82 +25,20 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 RAW_DIR = PROJECT_ROOT / "data" / "raw"
 ARTIFACT_DIR = PROJECT_ROOT / "artifacts" / "customer_90d_spend"
 MODEL_PATH = ARTIFACT_DIR / "customer_90d_spend_model.joblib"
-TIME_LOG_DIR = PROJECT_ROOT / "time_logs"
 
 SCORING_SNAPSHOT_DATE = "2026-12-01"
 
 CUSTOMER_TABLE = "CUSTOMER_MASTER"
 TRANSACTION_TABLE = "CUSTOMER_TRANSACTIONS_RAW"
 
-execution_timings = []
-
-
-def timed_call(module_name, function, *args, **kwargs):
-    start_datetime = datetime.now()
-    start_time = time.perf_counter()
-
-    result = function(*args, **kwargs)
-
-    end_time = time.perf_counter()
-    end_datetime = datetime.now()
-
-    execution_timings.append({
-        "module": module_name,
-        "start": start_datetime,
-        "end": end_datetime,
-        "seconds": end_time - start_time,
-    })
-
-    return result
-
-
-def save_execution_report(generator):
-    TIME_LOG_DIR.mkdir(parents=True, exist_ok=True)
-
-    completed_at = datetime.now()
-    filename = f"execution_{completed_at.strftime('%Y%m%d_%H%M%S')}_mainpy.xlsx"
-    file_path = TIME_LOG_DIR / filename
-
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = "Execution Times"
-
-    sheet.append(["Module", "Start Time", "End Time", "Execution Time (seconds)"])
-
-    for item in execution_timings:
-        sheet.append([
-            item["module"],
-            item["start"].strftime("%Y-%m-%d %H:%M:%S"),
-            item["end"].strftime("%Y-%m-%d %H:%M:%S"),
-            round(item["seconds"], 2),
-        ])
-
-    total_seconds = sum(item["seconds"] for item in execution_timings)
-    sheet.append(["TOTAL", "", "", round(total_seconds, 2)])
-
-    config = workbook.create_sheet("Configuration")
-    config.append(["Data Generator Parameter", "Value"])
-    config.append(["n_customers", getattr(generator, "n_customers", "Not available")])
-    config.append(["n_transactions", getattr(generator, "n_transactions", "Not available")])
-    config.append(["n_batches", getattr(generator, "n_batches", "Not available")])
-    config.append(["seed", getattr(generator, "seed", "Not available")])
-
-    for worksheet in workbook.worksheets:
-        worksheet.freeze_panes = "A2"
-        for column in worksheet.columns:
-            width = max(len(str(cell.value or "")) for cell in column) + 3
-            worksheet.column_dimensions[column[0].column_letter].width = width
-
-    workbook.save(file_path)
-
-    print("\nExecution time summary")
-    for item in execution_timings:
-        print(f"{item['module']}: {item['seconds']:.2f} seconds")
-    print(f"Total: {total_seconds:.2f} seconds")
-    print(f"Excel report: {file_path}")
-
 
 def get_snowflake_row_counts():
+    """
+    Return the current Snowflake row counts for both source tables.
+
+    Return None if either table is absent. Connection/authentication/SQL errors
+    otherwise propagate instead of silently triggering a destructive reload.
+    """
     ingestion = DataIngestion()
 
     try:
@@ -132,10 +78,11 @@ def get_snowflake_row_counts():
 
 
 def main():
+    """Run the pipeline, refreshing Snowflake data only when counts differ."""
     extractor = None
-    generator = None
 
     try:
+        # Step 1: Read expected counts from the current DataGenerator settings.
         generator = DataGenerator(output_dir=RAW_DIR)
         expected_counts = {
             "customers": generator.n_customers,
@@ -146,6 +93,7 @@ def main():
         print(f"Customers:    {expected_counts['customers']:,}")
         print(f"Transactions: {expected_counts['transactions']:,}")
 
+        # Step 2: Compare expected counts with Snowflake.
         print("\nChecking existing Snowflake table counts...")
         actual_counts = get_snowflake_row_counts()
 
@@ -157,40 +105,39 @@ def main():
             print("\nSnowflake counts do not match the current generation settings.")
             print("Starting data generation and Snowflake ingestion...")
 
-            timed_call("Data Generation", generator.generate_and_save)
+            generator.generate_and_save()
             print("Data generation completed.")
 
-            timed_call("Data Ingestion", DataIngestion().run)
+            # DataIngestion.run() replaces the existing target tables.
+            DataIngestion().run()
             print("Snowflake ingestion completed.")
-
         else:
             print("\nSnowflake counts match the current generation settings.")
             print("Skipping data generation and ingestion.")
 
+        # Step 3: Extract data from Snowflake into Spark.
         print("\nStarting Snowflake extraction...")
         extractor = DataExtraction()
-        customers_spark, transactions_spark = timed_call(
-            "Data Extraction", extractor.run
-        )
+        customers_spark, transactions_spark = extractor.run()
 
         print("Customers:", f"{customers_spark.count():,}")
         print("Transactions:", f"{transactions_spark.count():,}")
 
+        # Step 4: Feature engineering.
         print("\nStarting feature engineering...")
         feature_engineer = FeatureEngineer(
             spark=customers_spark.sparkSession,
             customers=customers_spark,
             transactions=transactions_spark,
         )
-        snapshot_features, training_data, scoring_features = timed_call(
-            "Feature Engineering", feature_engineer.run
+        snapshot_features, training_data, scoring_features = (
+            feature_engineer.run()
         )
         print("Feature engineering completed.")
 
+        # Step 5: Model training and evaluation.
         print("\nStarting model training and evaluation...")
-        model_metrics, test_results, forecast_results = timed_call(
-            "Modelling",
-            run_modelling,
+        model_metrics, test_results, forecast_results = run_modelling(
             training_data=training_data,
             scoring_features=scoring_features,
         )
@@ -201,6 +148,7 @@ def main():
                 f"Trained model artifact not found: {MODEL_PATH}"
             )
 
+        # Step 6: Independent batch scoring using prepared features.
         print("\nStarting independent batch scoring...")
         with tempfile.TemporaryDirectory(
             prefix="customer_spend_scoring_"
@@ -210,9 +158,7 @@ def main():
                 str(scoring_features_path)
             )
 
-            batch_forecast_path = timed_call(
-                "Batch Scoring",
-                run_batch_inference,
+            batch_forecast_path = run_batch_inference(
                 snapshot_date=SCORING_SNAPSHOT_DATE,
                 features_path=scoring_features_path,
                 model_path=MODEL_PATH,
@@ -237,10 +183,9 @@ def main():
         }
 
     finally:
+        # Extraction owns the Spark session used by the pipeline.
         if extractor is not None:
             extractor.close()
-
-        save_execution_report(generator)
 
 
 if __name__ == "__main__":
