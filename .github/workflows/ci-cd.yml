@@ -43,6 +43,7 @@ jobs:
       - name: Compile Python modules and DAGs
         run: python -m compileall -q data_generation.py data_ingestion.py data_extraction.py feature_engineering.py modelling.py scoring.py s3_storage.py dags
 
+  
   # ==================================================
   # JOB 2: UNIT TESTS
   # ==================================================
@@ -61,6 +62,12 @@ jobs:
           python-version: "3.11"
           cache: "pip"
           cache-dependency-path: requirements.txt
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
       - name: Install project and test dependencies
         run: |
