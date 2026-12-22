@@ -7,6 +7,7 @@ feature definitions and target windows.
 """
 
 from datetime import date
+from pyspark import StorageLevel
 
 from pyspark.sql import functions as F
 
@@ -383,6 +384,7 @@ class FeatureEngineer:
             "ACQUISITION_CHANNEL",
         ]
         self.snapshot_features = feature_base.select(*feature_columns)
+        self.snapshot_features = self.snapshot_features.persist(StorageLevel.DISK_ONLY)
 
     def build_targets(self):
         """Create 90-day labels and feature-only scoring rows."""
@@ -442,6 +444,8 @@ class FeatureEngineer:
             F.col("SNAPSHOT_DATE")
             == F.to_date(F.lit(self.scoring_snapshot_date))
         )
+        self.training_data = self.training_data.persist(StorageLevel.DISK_ONLY)
+        self.scoring_features = self.scoring_features.persist(StorageLevel.DISK_ONLY)
 
     def validate_outputs(self):
         """Validate target boundaries, cutoffs, split values and leakage."""
