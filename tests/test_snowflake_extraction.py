@@ -93,9 +93,15 @@ def test_close_is_safe_without_spark_session():
     assert extraction.spark is None
 
 
-def test_configure_hadoop_raises_when_windows_binaries_are_missing(monkeypatch, tmp_path):
+
+def test_configure_hadoop_raises_when_windows_binaries_are_missing(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(data_extraction.platform, "system", lambda: "Windows")
     monkeypatch.setattr(data_extraction, "Path", lambda *_: tmp_path)
+
     extraction = DataExtraction()
 
     with pytest.raises(FileNotFoundError, match="Required Hadoop binaries"):
         extraction.configure_hadoop()
+
