@@ -72,12 +72,14 @@ def prepare_project_environment():
 
 
 def create_spark(app_name):
-    """Create a Spark session for a task that needs Spark."""
     from pyspark.sql import SparkSession
 
     spark = (
         SparkSession.builder
         .appName(app_name)
+        .config("spark.driver.memory", "16g")
+        .config("spark.sql.shuffle.partitions", "32")
+        .config("spark.sql.adaptive.enabled", "true")
         .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate()
     )
