@@ -296,7 +296,7 @@ def train_model(**context):
             print(f"Test prediction rows: {test_results.count():,}")
             print(
                 f"Development forecast rows: "
-                f"{len(forecast_results):,}"
+                f"{forecast_results.count():,}"
             )
 
             # Upload model and all model outputs to S3.
