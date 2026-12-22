@@ -293,7 +293,7 @@ def train_model(**context):
 
             print("Model training and evaluation completed.")
             print(metrics)
-            print(f"Test prediction rows: {len(test_results):,}")
+            print(f"Test prediction rows: {test_results.count():,}")
             print(
                 f"Development forecast rows: "
                 f"{len(forecast_results):,}"
