@@ -8,6 +8,8 @@ Data: Create from Chatgpt/ use from Kaggle
 
 Models our team worked on: Customer Churn prediction and propensity model
 
+Flow: Snowflake → S3 → Feature Engineering → S3 → Model Training → S3 → Batch Scoring → S3, orchestrated by Airflow and automatically deployed to EC2 through GitHub Actions.
+
 
 Snowflake Credentials - 
 
@@ -37,4 +39,481 @@ Docker initilization -
 cd "C:\Users\janya\OneDrive\Desktop\Capone\poc"
 docker compose up -d
 docker compose ps
+
+
+
+
+
+
+
+Overall Workflow - 
+
+I created a custom Dockerfile to package Apache Airflow, Java, Python dependencies, Snowflake JDBC connectivity, our DAGs and project modules into a single reproducible Docker image, which we deployed on AWS EC2 through Amazon ECR.
+
+
+
+CI/CD -
+
+1. Trigger the workflow
+   
+   Runs when code is pushed to main, a pull request targets main, or you manually trigger it.
+2. Checkout repository
+   
+   Downloads your GitHub repository into the temporary GitHub Actions runner.
+3. Set up Python 3.11
+   
+   Prepares Python to validate your project files.
+4. Check Python syntax
+   
+   Checks whether specified Python files contain syntax errors.
+5. Set up Docker Buildx
+   
+   Prepares the environment to build Docker images.
+6. Configure AWS credentials
+   
+   Authenticates GitHub Actions with your AWS account using stored secrets.
+7. Login to Amazon ECR
+   
+   Establishes permission to push Docker images into your ECR repository.
+8. Build and push Docker image
+   
+   Builds using airflow/Dockerfile, tags the image and pushes it to ECR.
+Final output: A new Docker image is stored in your Amazon ECR repository.
+
+Implemented a GitHub Actions-based CI/CD workflow using YAML. Whenever code changes are pushed to the main branch, GitHub Actions checks out the repository, validates Python syntax, configures Docker Buildx, authenticates with AWS using IAM credentials, logs into Amazon ECR, builds our custom Airflow Docker image using the Dockerfile, tags it and pushes it to ECR. This automates image creation and delivery
+
+
+Created the ECR repository: customer-90d-spend
+
+Created the EC2 instance: customer-spend-airflow-ec2
+
+Created and attached an IAM role to the EC2: CustomerSpendAirflowEC2Role where I have given Systems Manager access, Pulling Docker images from ECR, Listing the required S3 bucket, Reading and writing objects under the project's S3 prefix.
+
+Next Installed Docker and Docker Compose at ec2 through AWS Systems Manager Session Manager as these required to deploy Airflow and its supporting services as containers
+
+
+
+
+We also configured the EC2 IAM role with permissions for SSM, ECR image pulling and S3 access.
+
+Phase 7: Production Airflow deployment on EC2
+We created:
+
+docker-compose.ec2.yaml
+
+This configuration defines the Airflow application and supporting services.
+
+We also created .env.ec2 directly on EC2 to store environment-specific credentials and configuration.
+
+The deployment included:
+Service	Responsibility
+PostgreSQL	Airflow metadata database
+Redis	Celery message broker
+Airflow API server	Provides Airflow UI/API
+Scheduler	Schedules DAG execution
+DAG processor	Parses DAG files
+Worker	Executes DAG tasks
+Triggerer	Handles deferrable tasks
+
+We successfully started these services and confirmed that they were healthy.
+
+Outcome: Airflow was running on AWS EC2, accessible through the SSM port-forwarding connection.
+
+
+
+Phase 1 — Unit testing and code validation
+Next priority
+Objective: Ensure our Python application works correctly before deployment.
+
+Tasks:
+1. Create a tests/ directory.
+2. Write pytest test cases for data generation.
+3. Test Snowflake extraction and data validation.
+4. Test feature engineering and target calculations.
+5. Test model loading and prediction.
+6. Test scoring output schema.
+7. Test S3 operations using mocks.
+Expected output: All unit tests pass before proceeding to Docker image creation.
+
+Phase 2 — Docker image and scoring script
+Objective: Package the model inference application and verify it.
+
+Tasks:
+1. Create the model inference entry point.
+2. Create score.sh.
+3. Update the Dockerfile if necessary.
+4. Build the Docker image.
+5. Execute score.sh inside the container.
+6. Test predictions locally.
+7. Validate the prediction output.
+8. Tag the image using the Git commit SHA.
+9. Push the validated image to ECR.
+Expected output: A tested, versioned Docker image in Amazon ECR.
+
+Phase 3 — Improve GitHub Actions CI/CD
+Objective: Automate all validations before deployment.
+
+Tasks:
+1. Run Python syntax checks.
+2. Run unit tests.
+3. Build Docker image.
+4. Validate Docker image.
+5. Push the validated image to ECR.
+6. Deploy to EC2 through SSM.
+7. Verify Airflow health.
+Expected output: EC2 deployment happens only when all previous validation stages pass.
+
+Phase 4 — Batch inference and orchestration
+Objective: Execute the forecasting model in AWS and save predictions to S3.
+
+Tasks:
+1. Read model and input data from S3.
+2. Run batch inference using the Dockerized scoring application.
+3. Orchestrate execution through Airflow.
+4. Write customer predictions to S3.
+5. Validate output schema and record counts.
+6. Test scheduled/automated execution.
+The document also mentions SageMaker Batch Transform or an equivalent AWS container batch job, and Kubeflow or AWS-native orchestration. These are alternatives to evaluate, not technologies we have already implemented.
+
+
+
+
+
+
+My recommendation: Don't rebuild what we already have
+We already have a functioning Airflow application on EC2 and a successful GitHub Actions deployment.
+
+We should extend it, not start over.
+
+The order I recommend is:
+1. Create unit tests for the existing Python modules.
+2. Run them locally and fix failures.
+3. Add unit tests as a mandatory GitHub Actions job.
+4. Add Docker image validation before pushing to ECR.
+5. Create score.sh for model inference.
+6. Move deployment commands from the YAML into deploy.sh, if that is useful for your manager's requirement.
+7. Integrate batch inference and output validation into the Airflow workflow.
+One important clarification for your manager: The document does not say to replace Docker with a shell script. It explicitly requires Docker and a scoring .sh file. So I would not remove Docker or ECR.
+
+
+
+Total additions - 
+
+Tests done on local for each files -
+
+Area	               Tests
+Data generation	       5
+S3 storage	       10
+Model evaluation metrics	3
+Feature engineering	5
+Snowflake ingestion	10
+Snowflake extraction	7
+Airflow extraction	3
+Model training	        7
+Batch scoring	        7
+Main orchestration	5
+Airflow DAG contract	6
+Total	68
+
+Updated ci/cd yml file with adding a unit-tests job and Made unit tests mandatory(if either fails deployment will not happen)
+Added Docker image by running Airflow image smoke test
+
+
+It creates a workflow run and starts the jobs according to their dependencies.
+
+
+3. Five jobs execute
+Job 1 — Validate
+
+Checks Python syntax and compilation.
+
+
+Job 2 — Unit Tests
+
+Installs dependencies and runs the 68 tests.
+
+
+Job 3 — Build & Validate Docker
+
+Builds the Docker image and checks that the Airflow CLI works inside it.
+
+
+Job 4 — Push to ECR
+
+Authenticates with AWS and pushes the validated Docker image to Amazon ECR.
+
+
+Job 5 — Deploy to EC2
+
+Uses AWS Systems Manager (SSM) to execute deployment commands on your EC2 instance.
+
+
+4. AWS EC2 runs the new version
+
+Pulls the new Docker image and recreates the required Airflow application containers.
+
+
+5. Deployment verification
+
+Checks that the Airflow API is healthy and reports deployment status.
+
+
+
+
+
+aws ssm start-session `
+  --target i-016838333ed1a5e13 `
+  --document-name AWS-StartPortForwardingSession `
+  --parameters "portNumber=8080,localPortNumber=8080" `
+  --profile airflow-s3-poc `
+  --region ap-southeast-2
+
+---------------------------------------------------------------------------------------------------------
+python to pyspark Conversion
+
+Final implementation plan
+This is the order I recommend for your project.
+Customer 90-Day Spend Forecasting migration
+1. Stage 1 – Understand existing implementation
+   
+   Review all existing .py files, dependencies, tests and module interfaces.
+2. Stage 2 – PySpark migration
+   
+   Convert data generation, ingestion, extraction and feature engineering.
+3. Stage 3 – Model migration
+   
+   Preserve the existing Scikit-learn algorithm and Joblib format initially. Adapt training and scoring interfaces to Spark.
+4. Stage 4 – Update supporting files
+   
+   Modify unit tests, requirements, Dockerfile, DAG, configurations and CI/CD wherever required.
+5. Stage 5 – Local and EC2 validation
+   
+   Run the complete pipeline on the existing 25K customers and 1M transactions.
+6. Stage 6 – Performance optimization
+   
+   Optimize for 2M customers and 80M transactions, including parallel JDBC reads, partitioning, shuffle management, memory and batch inference.
+7. Stage 7 – Production deployment
+   
+   Deploy the optimized pipeline through GitHub Actions to EC2 and execute it using Airflow.
+
+
+
+These decisions will remain consistent throughout the project.
+Component	Technology	Decision
+Data Generation	Python, NumPy, Pandas	Keep existing
+Data Ingestion	Snowflake Python Connector	Keep existing
+Data Extraction	PySpark + Snowflake JDBC	Use PySpark
+Feature Engineering	PySpark DataFrames	Use PySpark
+Model Training	PySpark + Scikit-learn	Preserve Joblib initially
+Model Serialization	Joblib	Retain .joblib
+Scoring	PySpark + batch inference	Use distributed processing
+Artifact Storage	AWS S3 + Boto3	Keep Python
+Orchestration	Apache Airflow	Retain and update
+Deployment	AWS EC2 + Docker	Retain and update
+CI/CD	GitHub Actions	Retain and update
+
+
+Our implementation roadmap
+Customer 90-Day Spend Forecasting
+1. Data Extraction
+   
+   data_extraction.py
+   - Establish SparkSession.
+   - Connect to Snowflake through JDBC.
+   - Extract customer and transaction DataFrames.
+   - Validate schemas, nulls, duplicates and dates.
+   - Introduce appropriate extraction interfaces.
+   First task
+2. Feature Engineering
+   
+   feature_engineering.py
+   - Convert all remaining Pandas operations to Spark.
+   - Create customer-level historical features.
+   - Generate monthly training snapshots.
+   - Generate 90-day target spend.
+   - Prevent target leakage.
+   - Maintain consistent training and scoring features.
+3. Model Training and Evaluation
+   
+   modelling.py
+   - Consume engineered Spark DataFrames.
+   - Implement train/validation/test splits.
+   - Preserve the existing ML algorithm initially.
+   - Assess Scikit-learn and Joblib compatibility.
+   - Avoid collecting huge datasets into Pandas.
+   - Evaluate model performance.
+   - Save the trained model in .joblib format if the training approach remains compatible.
+4. S3 Artifact Management
+   
+   s3_storage.py
+   - Upload trained model.
+   - Store preprocessing metadata.
+   - Store feature-column definitions.
+   - Maintain model version information.
+   - Download model for scoring.
+   Keep Boto3; no PySpark conversion needed.
+5. Scoring
+   
+   scoring.py
+   - Extract latest customer data.
+   - Apply the same PySpark feature transformations.
+   - Load the Joblib model from S3.
+   - Perform batch predictions.
+   - Convert predictions back into Spark DataFrames.
+   - Validate and save predictions.
+6. Main Pipeline Integration
+   
+   main.py
+   - Integrate extraction, feature engineering, training, storage and scoring.
+   - Maintain clean interfaces between modules.
+   - Add logging and exception handling.
+7. Testing
+   
+   tests/
+   - Unit tests.
+   - Integration tests.
+   - Regression tests.
+   - End-to-end tests.
+   - Model persistence and scoring tests.
+8. Infrastructure and Airflow
+   
+   Update only where required:
+   - requirements.txt
+   - airflow_data_extraction.py
+   - airflow/Dockerfile
+   - Docker Compose files
+   - Airflow DAG
+   - Spark configuration
+   - CI/CD YAML
+   - Deployment scripts
+9. Performance Optimization
+   
+   Scale from 1M to 80M transactions.
+   - Parallel JDBC extraction.
+   - Partitioning and predicate pushdown.
+   - Efficient joins and aggregations.
+   - Shuffle and memory optimization.
+   - Efficient model training.
+   - Distributed batch scoring.
+   - S3 and Snowflake I/O optimization.
+10. Final Deployment and Validation
+    - Deploy through GitHub Actions.
+    - Execute the Airflow DAG on EC2.
+    - Validate complete pipeline execution.
+    - Benchmark processing time and resource consumption.
+    - Verify 2M customers and 80M transactions.
+
+
+2. Feature Engineering – Phase 2
+   Next
+   - Inspect feature_engineering.py
+   - Review existing PySpark transformations
+   - Optimize joins, aggregations and window functions
+   - Preserve existing feature definitions and business logic
+   - Test against your current Snowflake dataset
+3. Model Training and Evaluation – Phase 3
+   - Review modelling.py
+   - Check training/validation split
+   - Prevent target leakage
+   - Evaluate scalability and preserve Joblib if feasible
+4. S3 Artifact Management – Phase 4
+   - Review s3_storage.py
+   - Validate model upload/download and artifact versioning
+   - Keep Boto3 implementation unless changes are required
+5. Scoring – Phase 5
+   - Review scoring.py
+   - Align training and scoring features
+   - Implement scalable inference
+   - Avoid collecting large datasets into Pandas
+6. Main Pipeline Integration – Phase 6
+   - Review main.py
+   - Integrate all revised modules
+   - Verify Spark session lifecycle
+   - Validate end-to-end execution
+7. Testing – Phase 7
+   - Unit tests
+   - Integration tests
+   - End-to-end tests
+   - Regression checks against existing POC outputs
+8. Infrastructure and Airflow – Phase 8
+   - requirements.txt
+   - Dockerfile
+   - Docker Compose
+   - Airflow DAG
+   - CI/CD YAML
+   - Spark configuration and scripts
+9. Performance Optimization – Phase 9
+   
+   Target: 2 million customers and 80 million transactions.
+   - Memory and partition optimization
+   - Shuffle and join optimization
+   - JDBC extraction optimization
+   - Training and scoring scalability
+10. GitHub and EC2 Deployment – Phase 10
+    - Push validated code to GitHub
+    - Verify CI/CD
+    - Deploy to EC2
+    - Run Airflow DAG
+    - Validate logs, outputs and resource utilization
+2. Development rules we'll follow
+For every module:
+1. Inspect your existing code.
+2. Explain what needs to change and why.
+3. Provide the complete revised Python file.
+4. Identify required test changes.
+5. Run local tests.
+6. Fix failures before moving forward.
+
+-----------------------------------------------------------------------------------------------
+
+There is one important scaling constraint to address honestly: 80 million raw transactions are manageable as a Spark processing workload, but the resulting training data cannot automatically be sent in full to a single Scikit-learn process. At 2 million customers and approximately 20 historical snapshots, you could have tens of millions of labelled customer-snapshot rows.
+
+My approach will be:
+- Keep transaction processing and feature generation distributed in Spark.
+- Use a deterministic, configurable training sample for Scikit-learn, with a strict driver-memory limit.
+- Keep the full TEST dataset distributed and calculate metrics in Spark.
+- Run Joblib model inference in Spark partitions using Pandas batches.
+- Save the fitted Scikit-learn pipeline as customer_90d_spend_model.joblib.
+This preserves your Joblib requirement without collecting the full test or scoring datasets into driver memory.
+
+
+
+
+
+Why this is more suitable for 80 million transactions
+Operation	Where it runs	Data collected to driver
+Transaction aggregation	Spark	No
+Customer snapshots	Spark	No
+Training sample selection	Spark	No
+Scikit-learn training	Driver	Bounded sample only
+Test predictions	Spark workers	No
+Test metric aggregation	Spark	Small aggregate result
+Scoring predictions	Spark workers	No
+Joblib serialization	Driver	Model only
+The deterministic hash-based sampling avoids a global random sort. It also means the same customer/snapshot records are selected when the input data and sample configuration remain unchanged.
+
+Important limitation: This is a scalable hybrid architecture, not a guarantee that a single EC2 instance can train on every row generated by 80 million transactions. At 2 million customers, the feature table itself may be very large. We will benchmark feature generation, Spark sampling, driver memory and Random Forest training separately before setting the final production sample size.
+
+I have set the initial training cap to 250,000 rows as a conservative starting point for your 32 GB EC2 environment, which is also running Airflow and Docker. We can tune it after measuring actual memory consumption.
+-----------------------------------------------------------------------------------------
+
+Data Generation
+      ↓
+Data Ingestion
+      ↓
+Data Extraction (Spark starts)
+      ↓
+Feature Engineering (same Spark session)
+      ↓
+Model Training and Evaluation
+      ↓
+Save scoring_features as Parquet
+      ↓
+Independent Batch Scoring
+      ↓
+Validate and save forecast
+      ↓
+Spark cleanup
+
+
 
