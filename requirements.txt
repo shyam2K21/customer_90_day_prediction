@@ -8,3 +8,4 @@ joblib
 python-dotenv
 snowflake-connector-python
 boto3
+openpyxl>=3.1.5
