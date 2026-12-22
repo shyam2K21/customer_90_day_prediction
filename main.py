@@ -183,7 +183,7 @@ def main():
         }
 
     finally:
-        # Extraction owns the Spark session used by the pipeline.
+        # Extraction owns the Spark session used by the pipeline
         if extractor is not None:
             extractor.close()
 
