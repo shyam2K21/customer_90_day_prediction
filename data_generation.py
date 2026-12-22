@@ -16,8 +16,8 @@ class DataGenerator:
     def __init__(
         self,
         output_dir,
-        n_customers=1_000_000,
-        n_transactions=40_000_000,
+        n_customers=2_000_000,
+        n_transactions=80_000_000,
         n_batches=5,
         seed=42,
     ):
