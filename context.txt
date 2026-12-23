@@ -258,9 +258,14 @@ Pulls the new Docker image and recreates the required Airflow application contai
 Checks that the Airflow API is healthy and reports deployment status.
 
 
+cd /home/ssm-user/customer_90_day_prediction
 
+# Trigger DAG on EC2
+sudo docker compose --env-file .env.ec2 \
+-f docker-compose.ec2.yaml exec airflow-apiserver \
+airflow dags trigger customer_90d_spend_forecast                               
 
-
+# Port Forwarding
 aws ssm start-session `
   --target i-016838333ed1a5e13 `
   --document-name AWS-StartPortForwardingSession `
@@ -514,6 +519,21 @@ Independent Batch Scoring
 Validate and save forecast
       ↓
 Spark cleanup
+
+Need to modfify test files-
+test_airflow_dag_contract
+test_airflow_extraction
+
+Issue facing with 2M, 80M - 
+
+Spark JVM is crashing during the Snowflake data extraction and validation stage., 
+
+What this means
+1. Spark is executing a validation query in validate_data().
+2. The query calls .first(), which triggers Spark execution.
+3. The Java process behind PySpark becomes unavailable.
+4. Python can no longer communicate with Spark, resulting in BrokenPipeError, Py4JNetworkError and ConnectionRefusedError.
+5. The later error in extractor.close() is a consequence of the JVM already being unavailable, not necessarily the original cause.
 
 
 
