@@ -24,7 +24,9 @@ if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
 from airflow import DAG
-from airflow.providers.standard.operators.python import PythonOperator
+from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.providers.standard.operators.python import BranchPythonOperator, PythonOperator
+from airflow.utils.trigger_rule import TriggerRule
 
 from s3_storage import (
     get_base_prefix,
@@ -71,15 +73,70 @@ def prepare_project_environment():
     RAW_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def check_snowflake_data():
+    """Choose whether to reuse existing Snowflake data or reload it."""
+    prepare_project_environment()
+
+    from data_generation import DataGenerator
+    from data_ingestion import DataIngestion
+
+    generator = DataGenerator(output_dir=RAW_DIR)
+    expected_customers = generator.n_customers
+    expected_transactions = generator.n_transactions
+
+    ingestion = DataIngestion()
+
+    try:
+        ingestion.connect()
+        ingestion.cursor.execute(
+            """
+            SELECT COUNT(*)
+            FROM INFORMATION_SCHEMA.TABLES
+            WHERE TABLE_SCHEMA = CURRENT_SCHEMA()
+              AND TABLE_NAME IN (%s, %s)
+            """,
+            (ingestion.customer_table, ingestion.transaction_table),
+        )
+        if ingestion.cursor.fetchone()[0] != 2:
+            print("One or both Snowflake source tables are missing.")
+            return "generate_synthetic_data"
+
+        ingestion.cursor.execute(
+            f"SELECT COUNT(*) FROM {ingestion.customer_table}"
+        )
+        customer_count = ingestion.cursor.fetchone()[0]
+
+        ingestion.cursor.execute(
+            f"SELECT COUNT(*) FROM {ingestion.transaction_table}"
+        )
+        transaction_count = ingestion.cursor.fetchone()[0]
+
+        print(f"Expected customers: {expected_customers:,}")
+        print(f"Snowflake customers: {customer_count:,}")
+        print(f"Expected transactions: {expected_transactions:,}")
+        print(f"Snowflake transactions: {transaction_count:,}")
+
+        if (customer_count == expected_customers
+                and transaction_count == expected_transactions):
+            print("Snowflake counts match. Skipping generation and ingestion.")
+            return "continue_to_extraction"
+
+        print("Snowflake counts differ. Regenerating and re-ingesting.")
+        return "generate_synthetic_data"
+
+    finally:
+        ingestion.close()
+
+
 def create_spark(app_name):
     from pyspark.sql import SparkSession
 
     spark = (
         SparkSession.builder
         .appName(app_name)
-        .config("spark.driver.memory", "16g")
-        .config("spark.sql.shuffle.partitions", "32")
-        .config("spark.sql.adaptive.enabled", "true")
+        .config("spark.driver.memory", "16g") # increased driver memory to 16 GB
+        .config("spark.sql.shuffle.partitions", "32") # controls the number of partitions Spark creates during shuffle operations for SQL
+        .config("spark.sql.adaptive.enabled", "true") # enables Adaptive Query Execution
         .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate()
     )
@@ -406,6 +463,11 @@ with DAG(
     ],
 ) as dag:
 
+    task_check = BranchPythonOperator(
+        task_id="check_snowflake_row_counts",
+        python_callable=check_snowflake_data,
+    )
+
     task_generate = PythonOperator(
         task_id="generate_synthetic_data",
         python_callable=generate_data,
@@ -414,6 +476,11 @@ with DAG(
     task_ingest = PythonOperator(
         task_id="ingest_data_to_snowflake",
         python_callable=ingest_to_snowflake,
+    )
+
+    task_continue = EmptyOperator(
+        task_id="continue_to_extraction",
+        trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS,
     )
 
     task_extract = PythonOperator(
@@ -436,9 +503,11 @@ with DAG(
         python_callable=run_batch_scoring,
     )
 
+    task_check >> [task_generate, task_continue]
+    task_generate >> task_ingest >> task_continue
+
     (
-        task_generate
-        >> task_ingest
+        task_continue
         >> task_extract
         >> task_features
         >> task_train
