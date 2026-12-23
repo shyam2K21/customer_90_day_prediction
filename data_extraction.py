@@ -141,6 +141,9 @@ class DataExtraction:
 
         builder = self._get_spark_builder(app_name, jdbc_options)
         self.spark = builder.getOrCreate()
+        heap_memory = self.spark.sparkContext._jvm.java.lang.Runtime.getRuntime().maxMemory()
+
+        print("Actual JVM maximum heap:", f"{heap_memory / (1024 ** 3):.2f} GB")
 
         self.spark.sparkContext.setLogLevel("WARN")
 
