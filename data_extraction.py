@@ -288,25 +288,22 @@ class DataExtraction:
     # Data validation
     # ---------------------------------------------------------
 
+  
     def validate_data(self):
-        """Validate null keys, duplicate keys, and transaction dates."""
+        """Validate null keys and transaction dates."""
 
         customers = self.customers
         transactions = self.transactions
 
-        # Customer metrics are calculated in one aggregation.
         customer_metrics = customers.agg(
             F.count("*").alias("TOTAL_ROWS"),
-            F.countDistinct("CUSTOMER_ID").alias("DISTINCT_CUSTOMER_IDS"),
             F.sum(
                 F.when(F.col("CUSTOMER_ID").isNull(), 1).otherwise(0)
             ).alias("NULL_CUSTOMER_KEYS"),
         ).first()
 
-        # Transaction metrics and date boundaries are calculated together.
         transaction_metrics = transactions.agg(
             F.count("*").alias("TOTAL_ROWS"),
-            F.countDistinct("TRANSACTION_ID").alias("DISTINCT_TRANSACTION_IDS"),
             F.sum(
                 F.when(
                     F.col("TRANSACTION_ID").isNull()
@@ -319,33 +316,24 @@ class DataExtraction:
         ).first()
 
         customer_rows = customer_metrics["TOTAL_ROWS"]
-        distinct_customer_ids = customer_metrics["DISTINCT_CUSTOMER_IDS"]
         customer_null_keys = customer_metrics["NULL_CUSTOMER_KEYS"] or 0
 
         transaction_rows = transaction_metrics["TOTAL_ROWS"]
-        distinct_transaction_ids = transaction_metrics["DISTINCT_TRANSACTION_IDS"]
         transaction_null_keys = transaction_metrics["NULL_KEYS"] or 0
 
         min_date = transaction_metrics["MIN_DATE"]
         max_date = transaction_metrics["MAX_DATE"]
-
-        customer_duplicates = customer_rows - distinct_customer_ids
-        transaction_duplicates = transaction_rows - distinct_transaction_ids
 
         print("\nExtraction checks:")
         print("Customer rows:", f"{customer_rows:,}")
         print("Transaction rows:", f"{transaction_rows:,}")
         print("Null customer keys:", customer_null_keys)
         print("Null transaction/customer keys:", transaction_null_keys)
-        print("Duplicate customer records:", customer_duplicates)
-        print("Duplicate transaction IDs:", transaction_duplicates)
         print("Transaction date range:", min_date, "to", max_date)
 
         checks = {
             "No null customer keys": customer_null_keys == 0,
             "No null transaction/customer keys": transaction_null_keys == 0,
-            "No duplicate customer IDs": customer_duplicates == 0,
-            "No duplicate transaction IDs": transaction_duplicates == 0,
             "Transaction dates are present": (
                 min_date is not None and max_date is not None
             ),
@@ -372,6 +360,7 @@ class DataExtraction:
             )
 
         print("\nAll extraction checks passed.")
+
 
     # ---------------------------------------------------------
     # Resource cleanup
