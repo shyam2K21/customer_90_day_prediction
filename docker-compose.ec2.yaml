@@ -199,6 +199,10 @@ services:
     environment:
       <<: *airflow-common-env
       DUMB_INIT_SETSID: "0"
+      SPARK_DRIVER_MEMORY: "20g"
+      SPARK_DRIVER_CORES: "6"
+      SPARK_SQL_SHUFFLE_PARTITIONS: "64"
+      SPARK_MASTER: "local[6]"
 
     healthcheck:
       test:
